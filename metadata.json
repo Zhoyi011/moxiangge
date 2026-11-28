@@ -1,0 +1,6 @@
+{
+  "name": "墨香阁",
+  "description": "生产级跨平台古风网文与创作平台，内置字趣墨香体全局字体引擎、动态断页阅读器、离线加密与文人雅集。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

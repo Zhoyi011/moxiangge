@@ -1,0 +1,107 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  @font-face {
+    font-family: 'ZiQu MoXiang';
+    src: local('LXGW WenKai Screen'), local('LXGW WenKai'), local('STKaiti'), local('KaiTi'), local('楷体'), local('FangSong'), local('仿宋');
+    font-weight: 300 900;
+    font-style: normal;
+    font-display: swap;
+  }
+
+  :root {
+    --moxiang-font-family: 'ZiQu MoXiang', 'LXGW WenKai Screen', 'LXGW WenKai', 'STKaiti', 'KaiTi', '楷体', 'FangSong', 'Songti SC', 'SimSun', serif;
+    --paper-bg: #F8F5EC;
+    --paper-card: #F2EFE5;
+    --paper-border: #E2DDD0;
+    --ink-text: #2C2C2C;
+    --ink-muted: #6B655C;
+    --ink-accent: #9B2C2C;
+    --sandalwood: #5C3A21;
+    --cinnabar: #B83A3A;
+    --diamond-gold: #D4AF37;
+  }
+
+  .dark {
+    --paper-bg: #141619;
+    --paper-card: #1D2126;
+    --paper-border: #2E343B;
+    --ink-text: #E2DFD8;
+    --ink-muted: #9BA2AA;
+    --ink-accent: #E05D5D;
+    --sandalwood: #A6734B;
+    --cinnabar: #E05D5D;
+    --diamond-gold: #F1C40F;
+  }
+
+  body {
+    font-family: var(--moxiang-font-family);
+    background-color: var(--paper-bg);
+    color: var(--ink-text);
+    overflow-x: hidden;
+  }
+}
+
+/* Novel reader text styles */
+.reader-content {
+  line-height: 1.95;
+  letter-spacing: 0.04em;
+  text-align: justify;
+  touch-action: pan-y;
+  user-select: text;
+  -webkit-user-select: text;
+  word-break: break-word;
+  overflow-wrap: break-word;
+}
+
+/* Custom classical scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(100, 90, 80, 0.25);
+  border-radius: 9999px;
+}
+.dark ::-webkit-scrollbar-thumb {
+  background: rgba(180, 190, 200, 0.2);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 90, 80, 0.45);
+}
+
+/* Cross-browser hidden scrollbar for horizontal scroll menus */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Ancient rice paper subtle background pattern */
+.bg-rice-paper {
+  background-color: #F8F5EC;
+  background-image: radial-gradient(rgba(44, 44, 44, 0.03) 1px, transparent 0);
+  background-size: 24px 24px;
+}
+.dark .bg-rice-paper {
+  background-color: #141619;
+  background-image: radial-gradient(rgba(226, 223, 216, 0.03) 1px, transparent 0);
+  background-size: 24px 24px;
+}
+
+/* Custom Joyride overrides for ink theme */
+.__floater__body {
+  border-radius: 12px !important;
+  border: 1px solid var(--paper-border) !important;
+  background-color: var(--paper-card) !important;
+  box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.15) !important;
+  font-family: var(--moxiang-font-family) !important;
+}
+

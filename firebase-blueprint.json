@@ -1,0 +1,300 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "User profile with diamonds, check-in history, and role settings",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 64 },
+        "email": { "type": "string", "maxLength": 128 },
+        "avatarUrl": { "type": "string", "maxLength": 50000 },
+        "role": { "type": "string", "enum": ["reader", "author", "admin"] },
+        "diamonds": { "type": "number" },
+        "continuousCheckInDays": { "type": "number" },
+        "lastCheckInDate": { "type": "string", "maxLength": 32 },
+        "bio": { "type": "string", "maxLength": 500 },
+        "birthday": { "type": "string", "maxLength": 32 },
+        "preferences": { "type": "object" },
+        "isAuthor": { "type": "boolean" },
+        "authorApplicationStatus": { "type": "string", "enum": ["none", "pending", "approved", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "diamonds", "continuousCheckInDays"]
+    },
+    "Book": {
+      "title": "Book",
+      "description": "Novel work authored on the platform",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 128 },
+        "authorId": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 64 },
+        "coverUrl": { "type": "string", "maxLength": 50000 },
+        "synopsis": { "type": "string", "maxLength": 5000 },
+        "category": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["ongoing", "completed"] },
+        "totalWords": { "type": "number" },
+        "chapterCount": { "type": "number" },
+        "rewardDiamonds": { "type": "number" },
+        "viewsCount": { "type": "number" },
+        "collaboratorIds": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "authorId", "authorName", "category", "status"]
+    },
+    "Chapter": {
+      "title": "Chapter",
+      "description": "Novel chapter content and metadata",
+      "type": "object",
+      "properties": {
+        "bookId": { "type": "string", "maxLength": 128 },
+        "volumeTitle": { "type": "string", "maxLength": 128 },
+        "chapterIndex": { "type": "number" },
+        "title": { "type": "string", "maxLength": 128 },
+        "content": { "type": "string", "maxLength": 500000 },
+        "wordCount": { "type": "number" },
+        "publishStatus": { "type": "string", "enum": ["published", "draft", "scheduled"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["bookId", "chapterIndex", "title", "content", "publishStatus"]
+    },
+    "Comment": {
+      "title": "Comment",
+      "description": "Paragraph-level paragraph comment (本章说)",
+      "type": "object",
+      "properties": {
+        "bookId": { "type": "string", "maxLength": 128 },
+        "chapterId": { "type": "string", "maxLength": 128 },
+        "chapterIndex": { "type": "number" },
+        "paragraphIndex": { "type": "number" },
+        "userId": { "type": "string", "maxLength": 128 },
+        "userName": { "type": "string", "maxLength": 64 },
+        "userAvatar": { "type": "string", "maxLength": 50000 },
+        "isAnonymous": { "type": "boolean" },
+        "content": { "type": "string", "maxLength": 2000 },
+        "likesCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["bookId", "chapterId", "chapterIndex", "paragraphIndex", "userId", "content"]
+    },
+    "DiamondTransaction": {
+      "title": "DiamondTransaction",
+      "description": "Immutable ledger record of diamond transactions",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "enum": ["check_in", "reward_send", "reward_receive", "system_bonus"] },
+        "amount": { "type": "number" },
+        "balanceAfter": { "type": "number" },
+        "relatedBookId": { "type": "string", "maxLength": 128 },
+        "relatedAuthorId": { "type": "string", "maxLength": 128 },
+        "description": { "type": "string", "maxLength": 256 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "type", "amount", "balanceAfter", "description"]
+    },
+    "AuthorApplication": {
+      "title": "AuthorApplication",
+      "description": "Application from a reader to become an authorized author",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "userName": { "type": "string", "maxLength": 64 },
+        "userEmail": { "type": "string", "maxLength": 128 },
+        "penName": { "type": "string", "maxLength": 64 },
+        "sampleWork": { "type": "string", "maxLength": 20000 },
+        "motivation": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "userName", "penName", "sampleWork", "status"]
+    },
+    "CooperationRequest": {
+      "title": "CooperationRequest",
+      "description": "Direct communication and cooperation request from reader to author",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string", "maxLength": 128 },
+        "readerId": { "type": "string", "maxLength": 128 },
+        "readerName": { "type": "string", "maxLength": 64 },
+        "message": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["pending", "accepted", "rejected", "blocked", "cancelled"] },
+        "assignedBookIds": { "type": "array" },
+        "assignedBookTitles": { "type": "array" },
+        "canEditChapters": { "type": "boolean" },
+        "canManageDrafts": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorId", "readerId", "readerName", "message", "status"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "System and user notifications",
+      "type": "object",
+      "properties": {
+        "recipientId": { "type": "string", "maxLength": 128 },
+        "senderId": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "maxLength": 64 },
+        "title": { "type": "string", "maxLength": 128 },
+        "content": { "type": "string", "maxLength": 2000 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["recipientId", "type", "title", "content", "read"]
+    },
+    "Report": {
+      "title": "Report",
+      "description": "User report for inappropriate content or violation",
+      "type": "object",
+      "properties": {
+        "reporterId": { "type": "string", "maxLength": 128 },
+        "targetType": { "type": "string", "enum": ["book", "comment", "user"] },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "reason": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["pending", "resolved", "dismissed"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reporterId", "targetType", "targetId", "reason", "status"]
+    },
+    "BookshelfItem": {
+      "title": "BookshelfItem",
+      "description": "User personal bookshelf record with reading anchor offset",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "bookId": { "type": "string", "maxLength": 128 },
+        "bookTitle": { "type": "string", "maxLength": 128 },
+        "coverUrl": { "type": "string", "maxLength": 50000 },
+        "authorName": { "type": "string", "maxLength": 64 },
+        "lastReadChapterIndex": { "type": "number" },
+        "charOffset": { "type": "number" },
+        "readPercentage": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "bookId", "bookTitle"]
+    },
+    "UserFollow": {
+      "title": "UserFollow",
+      "description": "Follow relationship between reader and author",
+      "type": "object",
+      "properties": {
+        "readerId": { "type": "string", "maxLength": 128 },
+        "authorId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["readerId", "authorId"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Platform announcement notices",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 128 },
+        "content": { "type": "string", "maxLength": 5000 },
+        "author": { "type": "string", "maxLength": 64 },
+        "isPinned": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "content", "author"]
+    },
+    "PlatformEvent": {
+      "title": "PlatformEvent",
+      "description": "Platform competitions, seasonal festivals and reward events",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 128 },
+        "description": { "type": "string", "maxLength": 5000 },
+        "rewardDiamonds": { "type": "number" },
+        "startDate": { "type": "string", "maxLength": 32 },
+        "endDate": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["active", "upcoming", "ended"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "description", "rewardDiamonds", "startDate", "endDate", "status"]
+    },
+    "ReadingNote": {
+      "title": "ReadingNote",
+      "description": "Classical floating margin annotations and bookmarks in personal reading collection",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "bookId": { "type": "string", "maxLength": 128 },
+        "bookTitle": { "type": "string", "maxLength": 128 },
+        "chapterId": { "type": "string", "maxLength": 128 },
+        "chapterIndex": { "type": "number" },
+        "chapterTitle": { "type": "string", "maxLength": 128 },
+        "paragraphIndex": { "type": "number" },
+        "snippet": { "type": "string", "maxLength": 2000 },
+        "note": { "type": "string", "maxLength": 2000 },
+        "styleTag": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "bookId", "bookTitle", "chapterIndex", "snippet", "note"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "User",
+      "description": "User profile and diamond wallet"
+    },
+    "/books/{bookId}": {
+      "schema": "Book",
+      "description": "Novel books"
+    },
+    "/books/{bookId}/chapters/{chapterId}": {
+      "schema": "Chapter",
+      "description": "Novel chapters subcollection"
+    },
+    "/comments/{commentId}": {
+      "schema": "Comment",
+      "description": "Paragraph comments (本章说)"
+    },
+    "/diamondTransactions/{txId}": {
+      "schema": "DiamondTransaction",
+      "description": "Diamond transactions ledger"
+    },
+    "/authorApplications/{appId}": {
+      "schema": "AuthorApplication",
+      "description": "Author qualification applications"
+    },
+    "/cooperationRequests/{reqId}": {
+      "schema": "CooperationRequest",
+      "description": "Reader author communication proposals"
+    },
+    "/notifications/{notifId}": {
+      "schema": "Notification",
+      "description": "User notifications"
+    },
+    "/reports/{reportId}": {
+      "schema": "Report",
+      "description": "Flagged content reports"
+    },
+    "/bookshelves/{shelfId}": {
+      "schema": "BookshelfItem",
+      "description": "Reader bookshelf and bookmarks"
+    },
+    "/readingNotes/{noteId}": {
+      "schema": "ReadingNote",
+      "description": "Personal margin notes, sticky comments and annotations"
+    },
+    "/userFollows/{followId}": {
+      "schema": "UserFollow",
+      "description": "Follow relationship"
+    },
+    "/announcements/{announcementId}": {
+      "schema": "Announcement",
+      "description": "Official platform announcements"
+    },
+    "/events/{eventId}": {
+      "schema": "PlatformEvent",
+      "description": "Official literary competitions and reward events"
+    }
+  }
+}

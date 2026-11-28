@@ -1,0 +1,185 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.email == 'zhoyilee@gmail.com' ||
+        request.auth.token.email == 'zhoyi.lee@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // Default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Admins
+    match /admins/{adminId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    // Users collection
+    match /users/{userId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && request.auth.uid == userId;
+      allow update: if isSignedIn() && (
+        request.auth.uid == userId ||
+        isAdmin() ||
+        incoming().diff(existing()).affectedKeys().hasOnly(['diamonds', 'rewardDiamonds', 'updatedAt'])
+      );
+      allow delete: if (isSignedIn() && request.auth.uid == userId) || isAdmin();
+
+      // Device & Session Management
+      match /devices/{deviceId} {
+        allow read, write: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+      }
+    }
+
+    // Books
+    match /books/{bookId} {
+      allow read: if true;
+      allow create: if true;
+      allow update: if isSignedIn() && (
+        resource.data.authorId == request.auth.uid ||
+        isAdmin() ||
+        incoming().diff(existing()).affectedKeys().hasOnly(['viewsCount', 'rewardDiamonds', 'chapterCount', 'totalWords', 'updatedAt'])
+      );
+      allow delete: if isSignedIn() && (resource.data.authorId == request.auth.uid || isAdmin());
+
+      match /chapters/{chapterId} {
+        allow read: if true;
+        allow create: if isSignedIn() && (
+          get(/databases/$(database)/documents/books/$(bookId)).data.authorId == request.auth.uid ||
+          ('collaboratorIds' in get(/databases/$(database)/documents/books/$(bookId)).data &&
+           request.auth.uid in get(/databases/$(database)/documents/books/$(bookId)).data.collaboratorIds) ||
+          isAdmin()
+        );
+        allow update, delete: if isSignedIn() && (
+          get(/databases/$(database)/documents/books/$(bookId)).data.authorId == request.auth.uid ||
+          ('collaboratorIds' in get(/databases/$(database)/documents/books/$(bookId)).data &&
+           request.auth.uid in get(/databases/$(database)/documents/books/$(bookId)).data.collaboratorIds) ||
+          isAdmin()
+        );
+      }
+    }
+
+    // Paragraph Comments (本章说)
+    match /comments/{commentId} {
+      allow read: if true;
+      allow create: if isSignedIn() && incoming().userId == request.auth.uid;
+      allow update: if isSignedIn() && (
+        resource.data.userId == request.auth.uid ||
+        incoming().diff(existing()).affectedKeys().hasOnly(['likesCount']) ||
+        isAdmin()
+      );
+      allow delete: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+    }
+
+    // Diamond Transactions
+    match /diamondTransactions/{txId} {
+      allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && (
+        incoming().userId == request.auth.uid ||
+        (incoming().type == 'reward_receive' && incoming().amount >= 2 && incoming().relatedBookId is string)
+      );
+      allow update, delete: if isAdmin();
+    }
+
+    // Author Qualification Applications
+    match /authorApplications/{appId} {
+      allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && incoming().userId == request.auth.uid;
+      allow update: if isSignedIn() && isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // Cooperation / Direct Message requests
+    match /cooperationRequests/{reqId} {
+      allow read: if isSignedIn() && (
+        resource.data.readerId == request.auth.uid ||
+        resource.data.authorId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isSignedIn() && incoming().readerId == request.auth.uid;
+      allow update: if isSignedIn() && (
+        resource.data.authorId == request.auth.uid ||
+        resource.data.readerId == request.auth.uid ||
+        isAdmin()
+      );
+      allow delete: if isSignedIn() && (
+        resource.data.readerId == request.auth.uid ||
+        resource.data.authorId == request.auth.uid ||
+        isAdmin()
+      );
+    }
+
+    // Notifications
+    match /notifications/{notifId} {
+      allow read: if isSignedIn() && (resource.data.recipientId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn();
+      allow update: if isSignedIn() && (
+        resource.data.recipientId == request.auth.uid ||
+        isAdmin()
+      );
+      allow delete: if isSignedIn() && (resource.data.recipientId == request.auth.uid || isAdmin());
+    }
+
+    // Reports
+    match /reports/{reportId} {
+      allow read: if isSignedIn() && (resource.data.reporterId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && incoming().reporterId == request.auth.uid;
+      allow update: if isSignedIn() && isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // Bookshelves
+    match /bookshelves/{shelfId} {
+      allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && incoming().userId == request.auth.uid;
+      allow update: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow delete: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+    }
+
+    // Reading Notes & Classical Margin Annotations (古籍眉批笔记)
+    match /readingNotes/{noteId} {
+      allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && incoming().userId == request.auth.uid;
+      allow update: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow delete: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+    }
+
+    // User follows
+    match /userFollows/{followId} {
+      allow read: if true;
+      allow create: if isSignedIn() && incoming().readerId == request.auth.uid;
+      allow delete: if isSignedIn() && (resource.data.readerId == request.auth.uid || isAdmin());
+    }
+
+    // Platform Announcements
+    match /announcements/{announcementId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // Platform Events
+    match /events/{eventId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+  }
+}

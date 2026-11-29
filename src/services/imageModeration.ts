@@ -3,13 +3,23 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+export type ImageModerationStatus =
+  | 'checked'
+  | 'flagged'
+  | 'skipped_offline'
+  | 'skipped_timeout'
+  | 'skipped_error';
+
 export interface ImageSafetyResult {
   isSafe: boolean;
   isNSFW: boolean;
+  status: ImageModerationStatus;
+  skipped: boolean;
   confidence: number;
   topCategory: 'Drawing' | 'Hentai' | 'Neutral' | 'Porn' | 'Sexy' | 'Unknown';
   details: { className: string; probability: number }[];
   reason?: string;
+  notice?: string;
 }
 
 interface NSFWJSPrediction {
@@ -91,8 +101,14 @@ function loadNSFWJSFromCDN(): Promise<NSFWJSGlobal> {
 export async function getNSFWModel(): Promise<NSFWJSModel> {
   if (!nsfwModelPromise) {
     nsfwModelPromise = (async () => {
-      const nsfwjsLib = await loadNSFWJSFromCDN();
-      return await nsfwjsLib.load();
+      try {
+        const nsfwjsLib = await loadNSFWJSFromCDN();
+        return await nsfwjsLib.load();
+      } catch (err) {
+        // Allow retry on subsequent calls (e.g. after regaining connectivity)
+        nsfwModelPromise = null;
+        throw err;
+      }
     })();
   }
   return nsfwModelPromise;
@@ -133,6 +149,21 @@ export async function inspectImageSafety(
   source: File | Blob | string | HTMLImageElement,
   timeoutMs: number = 12000
 ): Promise<ImageSafetyResult> {
+  // Fast-fail cleanly with notice when offline and model isn't already loaded in memory
+  if (typeof navigator !== 'undefined' && !navigator.onLine && !nsfwModelPromise) {
+    return {
+      isSafe: true,
+      isNSFW: false,
+      status: 'skipped_offline',
+      skipped: true,
+      confidence: 0,
+      topCategory: 'Unknown',
+      details: [],
+      notice: '当前处于离线模式，鉴图模型暂未就绪，已跳过自动画卷审查（请确认上传图像清雅合规）。',
+    };
+  }
+
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
   try {
     const checkPromise = (async (): Promise<ImageSafetyResult> => {
       let imgElement: HTMLImageElement;
@@ -167,6 +198,8 @@ export async function inspectImageSafety(
       return {
         isSafe: !isNSFW,
         isNSFW,
+        status: isNSFW ? 'flagged' : 'checked',
+        skipped: false,
         confidence: top.probability,
         topCategory: (top.className as ImageSafetyResult['topCategory']) || 'Unknown',
         details: sorted,
@@ -175,13 +208,16 @@ export async function inspectImageSafety(
     })();
 
     const timeoutPromise = new Promise<ImageSafetyResult>((resolve) => {
-      setTimeout(() => {
+      timeoutId = setTimeout(() => {
         resolve({
           isSafe: true,
           isNSFW: false,
-          confidence: 1,
-          topCategory: 'Neutral',
+          status: 'skipped_timeout',
+          skipped: true,
+          confidence: 0,
+          topCategory: 'Unknown',
           details: [],
+          notice: '鉴图模型加载或识别超时，本次已跳过自动查验并暂予放行，请确认图像符合文阁清雅规范。',
         });
       }, timeoutMs);
     });
@@ -189,13 +225,22 @@ export async function inspectImageSafety(
     return await Promise.race([checkPromise, timeoutPromise]);
   } catch (error: unknown) {
     console.warn('NSFWJS runtime check fallback:', error);
+    const offlineNow = typeof navigator !== 'undefined' && !navigator.onLine;
     return {
       isSafe: true,
       isNSFW: false,
-      confidence: 1,
-      topCategory: 'Neutral',
+      status: offlineNow ? 'skipped_offline' : 'skipped_error',
+      skipped: true,
+      confidence: 0,
+      topCategory: 'Unknown',
       details: [],
-      reason: undefined,
+      notice: offlineNow
+        ? '网络已断开，无法加载远程鉴图模型，本次已跳过自动查验，请确保图像清雅合规。'
+        : '鉴图模型加载受限（网络或运行环境异常），本次已跳过自动查验，请确认图像符合清雅规范。',
     };
+  } finally {
+    if (timeoutId !== undefined) {
+      clearTimeout(timeoutId);
+    }
   }
 }

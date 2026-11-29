@@ -86,7 +86,7 @@ export const MarginAnnotationModal: React.FC<MarginAnnotationModalProps> = ({
   snippet,
   onNoteSaved,
 }) => {
-  const { user } = useAuth();
+  const { user, isCloudAuthenticated } = useAuth();
   const { showToast } = useToast();
 
   const [noteContent, setNoteContent] = useState('');
@@ -101,6 +101,10 @@ export const MarginAnnotationModal: React.FC<MarginAnnotationModalProps> = ({
     e.preventDefault();
     if (!user) {
       showToast('请先登录文籍名位，方可留墨批注', 'warning');
+      return;
+    }
+    if (!isCloudAuthenticated) {
+      showToast('古籍眉批云端同步需使用 Google 官方账号登录后使用', 'info');
       return;
     }
 

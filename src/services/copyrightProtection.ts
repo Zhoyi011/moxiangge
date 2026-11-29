@@ -4,6 +4,7 @@
  */
 
 import disableDevtool from 'disable-devtool';
+import { isPackagedNativeShell } from '../utils/cryptoVault';
 
 export interface CopyrightProtectionConfig {
   enableDevtoolShield: boolean;
@@ -14,12 +15,43 @@ export interface CopyrightProtectionConfig {
 
 let isDevtoolShieldActive = false;
 
+export function isDevtoolShieldSupportedInCurrentEnv(): {
+  supported: boolean;
+  reason?: 'ssr' | 'packaged-shell' | 'mobile-webview';
+} {
+  if (typeof window === 'undefined') {
+    return { supported: false, reason: 'ssr' };
+  }
+
+  if (isPackagedNativeShell()) {
+    return { supported: false, reason: 'packaged-shell' };
+  }
+
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent.toLowerCase() : '';
+  const isStandaloneTouch =
+    (window.matchMedia('(display-mode: standalone)').matches ||
+      (window.navigator as unknown as { standalone?: boolean }).standalone === true) &&
+    window.matchMedia('(pointer: coarse)').matches;
+  const isEmbeddedWebView = /\bwv\b|micromessenger|qq\//i.test(ua);
+
+  if (isStandaloneTouch || isEmbeddedWebView) {
+    return { supported: false, reason: 'mobile-webview' };
+  }
+
+  return { supported: true };
+}
+
 /**
- * Initializes disable-devtool with protective options
+ * Initializes disable-devtool with protective options in standard desktop browsers.
+ * Skips heuristic probing inside packaged native shells (Capacitor / Electron / Tauri)
+ * and mobile WebViews where window chrome/keyboard size deltas trigger false positives.
  */
-export function activateDevtoolProtection(onDetected?: () => void): void {
-  if (typeof window === 'undefined') return;
-  if (isDevtoolShieldActive) return;
+export function activateDevtoolProtection(onDetected?: () => void): boolean {
+  const envCheck = isDevtoolShieldSupportedInCurrentEnv();
+  if (!envCheck.supported) {
+    return false;
+  }
+  if (isDevtoolShieldActive) return true;
 
   try {
     disableDevtool({
@@ -33,8 +65,10 @@ export function activateDevtoolProtection(onDetected?: () => void): void {
       },
     });
     isDevtoolShieldActive = true;
+    return true;
   } catch (err) {
     console.warn('disable-devtool initialization notice:', err);
+    return false;
   }
 }
 
@@ -84,14 +118,21 @@ export function createReaderCopyrightHandlers(onViolation?: (action: 'copy' | 'c
 }
 
 /**
- * Intercepts common scraping & theft hotkeys (Ctrl+C, Ctrl+U, Ctrl+S, Ctrl+P, F12)
+ * Intercepts common scraping & theft hotkeys (Ctrl+U, Ctrl+S, Ctrl+P, F12)
  */
 export function attachKeyboardTheftPrevention(onBlocked?: (key: string) => void): () => void {
   if (typeof window === 'undefined') return () => {};
 
   const handleKeyDown = (e: KeyboardEvent) => {
-    // Intercept F12
-    if (e.key === 'F12') {
+    const target = e.target as HTMLElement | null;
+    const isEditable =
+      target &&
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.isContentEditable);
+
+    // Intercept F12 outside editable fields (keep native packaged shells safe too)
+    if (e.key === 'F12' && !isEditable) {
       e.preventDefault();
       e.stopPropagation();
       if (onBlocked) onBlocked('F12');
@@ -99,7 +140,7 @@ export function attachKeyboardTheftPrevention(onBlocked?: (key: string) => void)
     }
 
     // Intercept Ctrl/Cmd + U (View Source), S (Save Page), P (Print)
-    if (e.ctrlKey || e.metaKey) {
+    if ((e.ctrlKey || e.metaKey) && !isEditable) {
       const key = e.key.toLowerCase();
       if (key === 'u' || key === 's' || key === 'p') {
         e.preventDefault();

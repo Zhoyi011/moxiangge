@@ -4,6 +4,9 @@
  */
 
 import React, { useState, useEffect, useRef } from 'react';
+import { Capacitor } from '@capacitor/core';
+import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
+import { Share } from '@capacitor/share';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { useReader } from '../context/ReaderContext';
@@ -28,7 +31,12 @@ import {
 import { inspectImageSafety } from '../services/imageModeration';
 import { filterContent } from '../services/contentFilter';
 import { useLanguage } from '../context/LanguageContext';
-import { AuthorEditorContextMenu, ContextMenuPosition } from '../components/AuthorEditorContextMenu';
+import {
+  AuthorEditorContextMenu,
+  ContextMenuPosition,
+  QuickAiRequest,
+  copyTextWithFallback,
+} from '../components/AuthorEditorContextMenu';
 import { CooperationConfigModal } from '../components/CooperationConfigModal';
 import {
   Feather,
@@ -62,7 +70,7 @@ import {
 } from 'lucide-react';
 
 export const AuthorStudioPage: React.FC = () => {
-  const { user, userProfile, isAuthor, refreshProfile } = useAuth();
+  const { user, userProfile, isAuthor, isCloudAuthenticated, refreshProfile } = useAuth();
   const { showToast, showConfirm } = useToast();
 
   const { openReader } = useReader();
@@ -132,22 +140,48 @@ export const AuthorStudioPage: React.FC = () => {
   const [configCoopRequest, setConfigCoopRequest] = useState<CooperationRequest | null>(null);
   const [cooperatedWorks, setCooperatedWorks] = useState<{ book: Book; cooperation: CooperationRequest }[]>([]);
 
-  // Right-Click Context Menu & AI Polish states
+  // Right-Click Context Menu, Touch Selection Bar & AI Polish states
   const editorTextareaRef = useRef<HTMLTextAreaElement>(null);
   const zenTextareaRef = useRef<HTMLTextAreaElement>(null);
   const [contextMenuPos, setContextMenuPos] = useState<ContextMenuPosition | null>(null);
   const [selectedText, setSelectedText] = useState<string>('');
   const [selectionRange, setSelectionRange] = useState<{ start: number; end: number }>({ start: 0, end: 0 });
+  const [quickAiRequest, setQuickAiRequest] = useState<QuickAiRequest | null>(null);
+
+  const syncEditorSelection = (textarea: HTMLTextAreaElement) => {
+    const start = textarea.selectionStart ?? 0;
+    const end = textarea.selectionEnd ?? 0;
+    const text = textarea.value.substring(start, end);
+    setSelectionRange({ start, end });
+    setSelectedText(text);
+  };
+
+  const triggerQuickAi = (promptType: string, typeLabel: string) => {
+    if (!selectedText.trim()) {
+      showToast('请先选中要润色或校对的正文文字', 'warning');
+      return;
+    }
+    setQuickAiRequest({
+      promptType,
+      typeLabel,
+      text: selectedText,
+      requestId: Date.now(),
+    });
+  };
+
+  const handleOpenMenuFromSelection = () => {
+    const viewportW = typeof window !== 'undefined' ? window.innerWidth : 375;
+    const viewportH = typeof window !== 'undefined' ? window.innerHeight : 667;
+    setContextMenuPos({
+      x: Math.max(12, Math.round((viewportW - 240) / 2)),
+      y: Math.max(16, Math.round(viewportH * 0.2)),
+    });
+  };
 
   const handleEditorContextMenu = (e: React.MouseEvent<HTMLTextAreaElement>) => {
     const textarea = e.currentTarget;
-    const start = textarea.selectionStart;
-    const end = textarea.selectionEnd;
-    const text = textarea.value.substring(start, end);
-
+    syncEditorSelection(textarea);
     e.preventDefault();
-    setSelectedText(text);
-    setSelectionRange({ start, end });
     setContextMenuPos({ x: e.clientX, y: e.clientY });
   };
 
@@ -160,6 +194,7 @@ export const AuthorStudioPage: React.FC = () => {
 
     const newContent = `${before}${prefix}${middle}${suffix}${after}`;
     setContent(newContent);
+    setSelectedText('');
     showToast(`已应用 Markdown 格式标记：${prefix}...${suffix}`, 'info');
   };
 
@@ -171,18 +206,24 @@ export const AuthorStudioPage: React.FC = () => {
 
     const newContent = `${before}${newText}${after}`;
     setContent(newContent);
+    setSelectedText('');
   };
 
   const handleSelectAllText = () => {
     const textarea = zenMode ? zenTextareaRef.current : editorTextareaRef.current;
     if (textarea) {
+      textarea.focus();
       textarea.select();
+      syncEditorSelection(textarea);
     }
   };
 
   // Load books where current user is authorized as a collaborator
   const loadCooperatedWorks = async () => {
-    if (!user) return;
+    if (!user || !isCloudAuthenticated) {
+      setCooperatedWorks([]);
+      return;
+    }
     try {
       const list = await fetchCooperatedBooksForUser(user.uid);
       setCooperatedWorks(list);
@@ -193,7 +234,7 @@ export const AuthorStudioPage: React.FC = () => {
 
   useEffect(() => {
     loadCooperatedWorks();
-  }, [user]);
+  }, [user, isCloudAuthenticated]);
 
   // Load books for author
   const loadAuthorWorks = async () => {
@@ -289,6 +330,9 @@ export const AuthorStudioPage: React.FC = () => {
               resolve(null);
               return;
             }
+            if (safety.skipped && safety.notice) {
+              showToast(safety.notice, 'warning');
+            }
 
             resolve(compressedWebP);
           } catch (err: any) {
@@ -352,6 +396,10 @@ export const AuthorStudioPage: React.FC = () => {
 
   const handleSaveChapter = async () => {
     if (!selectedBook || !chapterTitle.trim() || !content.trim()) return;
+    if (!isCloudAuthenticated) {
+      showToast('本地预览模式不可向云端写入章节，请使用 Google 官方账号登录后保存发布。', 'warning');
+      return;
+    }
 
     // Profanity filtering via mint-filter and bad-words
     const titleFilter = filterContent(chapterTitle.trim());
@@ -417,39 +465,142 @@ export const AuthorStudioPage: React.FC = () => {
     showToast('已成功回滚至该历史版本内容！', 'success');
   };
 
-  // Data Export as .txt
-  const handleExportTxt = (type: 'chapter' | 'book') => {
-    if (!selectedBook) return;
+  // Data Export as .txt (Cross-platform: Capacitor Native Filesystem+Share, Desktop File Picker, Web Blob fallback)
+  const handleExportTxt = async (type: 'chapter' | 'book') => {
+    if (!selectedBook) {
+      showToast('请先选择要导出的作品', 'info');
+      return;
+    }
 
     let textData = '';
-    let filename = '';
+    let rawFilename = '';
 
-    if (type === 'chapter' && selectedChapter) {
-      textData = `${selectedBook.title}\n${selectedChapter.title}\n\n${content}`;
-      filename = `${selectedBook.title}_${selectedChapter.title}.txt`;
+    if (type === 'chapter') {
+      const chTitle = selectedChapter?.title || chapterTitle || '未命名章节';
+      if (!content.trim() && !selectedChapter) {
+        showToast('当前章节暂无可导出的正文内容', 'warning');
+        return;
+      }
+      textData = `${selectedBook.title}\n${chTitle}\n\n${content}`;
+      rawFilename = `${selectedBook.title}_${chTitle}.txt`;
     } else {
+      if (chapters.length === 0 && !content.trim()) {
+        showToast('当前作品暂无章节可导出', 'warning');
+        return;
+      }
       textData = `《${selectedBook.title}》\n作者：${selectedBook.authorName}\n标签：${(selectedBook.tags || []).join('、')}\n\n简介：\n${selectedBook.synopsis}\n\n`;
       chapters.forEach(ch => {
         textData += `\n\n====================\n${ch.title}\n====================\n\n${ch.content}\n`;
       });
-      filename = `《${selectedBook.title}》全书典籍.txt`;
+      rawFilename = `《${selectedBook.title}》全书典籍.txt`;
     }
 
+    const filename = rawFilename.replace(/[\\/:*?"<>|]/g, '_');
+
+    // 1. Capacitor Native (Android / iOS): Write UTF-8 .txt into native storage and invoke system Share/Save sheet
+    if (Capacitor.isNativePlatform()) {
+      try {
+        const writeRes = await Filesystem.writeFile({
+          path: filename,
+          data: textData,
+          directory: Directory.Cache,
+          encoding: Encoding.UTF8,
+          recursive: true,
+        });
+
+        try {
+          await Filesystem.writeFile({
+            path: `moxiangge_exports/${filename}`,
+            data: textData,
+            directory: Directory.Data,
+            encoding: Encoding.UTF8,
+            recursive: true,
+          });
+        } catch {
+          // App sandbox mirror backup is optional
+        }
+
+        try {
+          await Share.share({
+            title: filename,
+            files: [writeRes.uri],
+            dialogTitle: '导出或保存文稿 (.txt)',
+          });
+          showToast(`已备好《${filename}》，请在系统面板中选择保存位置或分享应用`, 'success');
+        } catch (shareErr: unknown) {
+          const shareMsg = String((shareErr as { message?: string })?.message || '').toLowerCase();
+          if (shareMsg.includes('cancel') || shareMsg.includes('dismiss')) {
+            showToast(`已取消分享，文稿副本已暂存应用目录：${filename}`, 'info');
+          } else {
+            showToast(`文稿已写入设备缓存：${filename}`, 'success');
+          }
+        }
+      } catch (nativeErr: unknown) {
+        console.error('Native txt export error:', nativeErr);
+        showToast(
+          `移动端导出失败：${(nativeErr as { message?: string })?.message || '文件系统权限异常'}`,
+          'error'
+        );
+      }
+      return;
+    }
+
+    // 2. Desktop / Chromium browsers supporting File System Access API (Save As dialog)
+    const winWithPicker = window as unknown as {
+      showSaveFilePicker?: (opts: {
+        suggestedName: string;
+        types: { description: string; accept: Record<string, string[]> }[];
+      }) => Promise<{
+        createWritable: () => Promise<{ write: (data: Blob) => Promise<void>; close: () => Promise<void> }>;
+      }>;
+    };
     const blob = new Blob([textData], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+
+    if (typeof winWithPicker.showSaveFilePicker === 'function') {
+      try {
+        const handle = await winWithPicker.showSaveFilePicker({
+          suggestedName: filename,
+          types: [{ description: '纯文本书稿 (.txt)', accept: { 'text/plain': ['.txt'] } }],
+        });
+        const writable = await handle.createWritable();
+        await writable.write(blob);
+        await writable.close();
+        showToast(`已成功保存至本地文件：${filename}`, 'success');
+        return;
+      } catch (pickerErr: unknown) {
+        if ((pickerErr as { name?: string })?.name === 'AbortError') {
+          showToast('已取消保存', 'info');
+          return;
+        }
+        // Fall through to Blob anchor download on unsupported/blocked picker contexts
+      }
+    }
+
+    // 3. Universal Web / PWA / Desktop WebView Blob download fallback (delayed revoke prevents WebKit abort)
+    try {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast(`已导出《${filename}》`, 'success');
+    } catch (dlErr: unknown) {
+      showToast(`导出失败：${(dlErr as { message?: string })?.message || '请稍后重试'}`, 'error');
+    }
   };
 
   // Handle Author Application (for non-authors)
   const handleApplyAuthor = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return;
+    if (!isCloudAuthenticated) {
+      setAppFeedback('本地体验模式暂不可递交作者入驻申请，请使用 Google 官方账号登录后提交。');
+      return;
+    }
     setSubmittingApp(true);
     setAppFeedback(null);
     try {
@@ -531,6 +682,9 @@ export const AuthorStudioPage: React.FC = () => {
       if (!safety.isSafe) {
         showToast(safety.reason || '画卷涉嫌不雅违规，未予通过，请更换封面！', 'error');
         return;
+      }
+      if (safety.skipped && safety.notice) {
+        showToast(safety.notice, 'warning');
       }
     }
 
@@ -621,6 +775,10 @@ export const AuthorStudioPage: React.FC = () => {
   const handleCreateBook = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user || creatingBook) return;
+    if (!isCloudAuthenticated) {
+      showToast('本地预览模式不可向云端开卷建书，请使用 Google 官方账号登录后创建作品。', 'warning');
+      return;
+    }
 
     // 1. Image moderation (NSFW check on cover)
     if (newBookCover && newBookCover !== DEFAULT_BOOK_COVER && newBookCover.startsWith('data:image')) {
@@ -628,6 +786,9 @@ export const AuthorStudioPage: React.FC = () => {
       if (!safety.isSafe) {
         showToast(safety.reason || '画卷涉嫌不雅违规，未予通过，请更换封面！', 'error');
         return;
+      }
+      if (safety.skipped && safety.notice) {
+        showToast(safety.notice, 'warning');
       }
     }
 
@@ -1078,20 +1239,101 @@ export const AuthorStudioPage: React.FC = () => {
                 className="w-full px-4 py-2 text-base font-bold font-serif rounded-lg bg-[#F8F5EC] dark:bg-[#141619] border border-[#E2DDD0] dark:border-[#2E343B] focus:outline-none focus:border-[#9B2C2C]"
               />
 
+              {/* Touch / Selection Floating Assistant Bar (prevents OS long-press menu overlap) */}
+              {selectedText.trim().length > 0 && !zenMode && !contextMenuPos && (
+                <div className="flex flex-wrap items-center justify-between gap-1.5 px-3 py-2 rounded-xl bg-[#F8F5EC] dark:bg-[#141619] border border-[#D4AF37]/60 shadow-sm text-xs font-serif">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="px-2 py-0.5 rounded bg-[#9B2C2C]/10 text-[#9B2C2C] dark:text-[#E05D5D] font-bold text-[11px]">
+                      已选 {selectedText.length} 字
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => triggerQuickAi('polish', '文风润色雕琢')}
+                      className="px-2.5 py-1 rounded-lg bg-[#9B2C2C] text-white hover:bg-[#822020] cursor-pointer flex items-center gap-1 text-[11px]"
+                    >
+                      <Sparkles className="w-3 h-3 text-[#D4AF37]" />
+                      <span>润色</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => triggerQuickAi('grammar', '错别字语病纠谬')}
+                      className="px-2.5 py-1 rounded-lg border border-[#9B2C2C]/40 text-[#9B2C2C] dark:text-[#E05D5D] hover:bg-[#9B2C2C]/10 cursor-pointer text-[11px]"
+                    >
+                      纠错
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => triggerQuickAi('expand', '段落意境深化扩写')}
+                      className="px-2.5 py-1 rounded-lg border border-[#D4AF37]/50 text-[#7C5A14] dark:text-[#F3E5AB] hover:bg-[#D4AF37]/10 cursor-pointer text-[11px]"
+                    >
+                      扩写
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleApplyMarkdown('**', '**')}
+                      className="px-2 py-1 rounded-lg border border-[#E2DDD0] dark:border-[#2E343B] hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer font-bold text-[11px]"
+                      title="加粗 Markdown"
+                    >
+                      B
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleApplyMarkdown('### ')}
+                      className="px-2 py-1 rounded-lg border border-[#E2DDD0] dark:border-[#2E343B] hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer text-[11px]"
+                      title="章回小节标头"
+                    >
+                      H3
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const ok = await copyTextWithFallback(selectedText);
+                        showToast(
+                          ok ? '已复制选中文本' : '剪贴板写入受限，请使用系统长按复制',
+                          ok ? 'success' : 'warning'
+                        );
+                      }}
+                      className="px-2 py-1 rounded-lg border border-[#E2DDD0] dark:border-[#2E343B] hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer text-[11px]"
+                    >
+                      拷贝
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleOpenMenuFromSelection}
+                      className="px-2.5 py-1 rounded-lg border border-[#D4AF37]/50 bg-[#D4AF37]/10 hover:bg-[#D4AF37]/20 cursor-pointer text-[11px]"
+                    >
+                      更多功能
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedText('')}
+                    className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/5 text-[#6B655C] cursor-pointer"
+                    title="收起选区栏"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
               {/* Editor Content Area */}
               <div className="relative">
                 <textarea
                   ref={editorTextareaRef}
                   rows={16}
-                  placeholder="在此挥毫泼墨，支持 Markdown 标记与自然段落缩进（选中文字右键可开启 Google 级 AI 润色、纠谬与快捷排版）..."
+                  placeholder="在此挥毫泼墨，支持 Markdown 标记与自然段落缩进（选中文字右键或使用上方选区辅助栏开启 AI 润色、纠谬与快捷排版）..."
                   value={content}
                   onChange={(e) => setContent(e.target.value)}
+                  onSelect={(e) => syncEditorSelection(e.currentTarget)}
+                  onKeyUp={(e) => syncEditorSelection(e.currentTarget)}
+                  onMouseUp={(e) => syncEditorSelection(e.currentTarget)}
+                  onTouchEnd={(e) => syncEditorSelection(e.currentTarget)}
                   onContextMenu={handleEditorContextMenu}
                   className="w-full p-4 rounded-lg bg-[#F8F5EC] dark:bg-[#141619] border border-[#E2DDD0] dark:border-[#2E343B] text-sm text-[#2C2C2C] dark:text-[#E2DFD8] focus:outline-none focus:border-[#9B2C2C] leading-relaxed resize-y font-serif"
                 />
                 <div className="absolute right-3 bottom-3 pointer-events-none text-[11px] opacity-40 font-serif flex items-center gap-1 select-none">
                   <Sparkles className="w-3 h-3 text-[#D4AF37]" />
-                  <span>选中文本右键可唤出 AI 润色与排版检阅</span>
+                  <span>选中文本右键或点选上方悬浮栏，可唤出 AI 润色与排版检阅</span>
                 </div>
               </div>
 
@@ -1936,7 +2178,7 @@ export const AuthorStudioPage: React.FC = () => {
 
       {/* Zen Mode / 闭关禅境全屏沉浸码字 */}
       {zenMode && (
-        <div className="fixed inset-0 z-50 bg-[#F8F5EC] dark:bg-[#141619] p-4 sm:p-10 flex flex-col justify-between overflow-hidden">
+        <div className="fixed inset-0 z-50 bg-[#F8F5EC] dark:bg-[#141619] pt-[max(1rem,env(safe-area-inset-top,0px))] sm:pt-[max(2.5rem,env(safe-area-inset-top,0px))] pb-[max(1rem,env(safe-area-inset-bottom,0px))] sm:pb-[max(2.5rem,env(safe-area-inset-bottom,0px))] pl-[max(1rem,env(safe-area-inset-left,0px))] pr-[max(1rem,env(safe-area-inset-right,0px))] sm:px-10 flex flex-col justify-between overflow-hidden">
           {/* Zen Top Header */}
           <div className="flex items-center justify-between pb-3 border-b border-[#E2DDD0] dark:border-[#2E343B]">
             <div className="flex items-center space-x-3">
@@ -1993,6 +2235,54 @@ export const AuthorStudioPage: React.FC = () => {
             </div>
           </div>
 
+          {/* Zen Touch / Selection Floating Assistant Bar */}
+          {selectedText.trim().length > 0 && !contextMenuPos && (
+            <div className="max-w-4xl mx-auto w-full mt-2 flex flex-wrap items-center justify-between gap-1.5 px-3 py-2 rounded-xl bg-[#F2EFE5] dark:bg-[#1D2126] border border-[#D4AF37]/60 shadow-sm text-xs font-serif">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="px-2 py-0.5 rounded bg-[#9B2C2C]/10 text-[#9B2C2C] dark:text-[#E05D5D] font-bold text-[11px]">
+                  已选 {selectedText.length} 字
+                </span>
+                <button
+                  type="button"
+                  onClick={() => triggerQuickAi('polish', '文风润色雕琢')}
+                  className="px-2.5 py-1 rounded-lg bg-[#9B2C2C] text-white hover:bg-[#822020] cursor-pointer flex items-center gap-1 text-[11px]"
+                >
+                  <Sparkles className="w-3 h-3 text-[#D4AF37]" />
+                  <span>润色</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => triggerQuickAi('grammar', '错别字语病纠谬')}
+                  className="px-2.5 py-1 rounded-lg border border-[#9B2C2C]/40 text-[#9B2C2C] dark:text-[#E05D5D] hover:bg-[#9B2C2C]/10 cursor-pointer text-[11px]"
+                >
+                  纠错
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleApplyMarkdown('**', '**')}
+                  className="px-2 py-1 rounded-lg border border-[#E2DDD0] dark:border-[#2E343B] hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer font-bold text-[11px]"
+                >
+                  B
+                </button>
+                <button
+                  type="button"
+                  onClick={handleOpenMenuFromSelection}
+                  className="px-2.5 py-1 rounded-lg border border-[#D4AF37]/50 bg-[#D4AF37]/10 hover:bg-[#D4AF37]/20 cursor-pointer text-[11px]"
+                >
+                  更多功能
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedText('')}
+                className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/5 text-[#6B655C] cursor-pointer"
+                title="收起选区栏"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           {/* Zen Content Textarea */}
           <div className="flex-1 py-4 flex flex-col">
             <textarea
@@ -2000,8 +2290,12 @@ export const AuthorStudioPage: React.FC = () => {
               autoFocus
               value={content}
               onChange={(e) => setContent(e.target.value)}
+              onSelect={(e) => syncEditorSelection(e.currentTarget)}
+              onKeyUp={(e) => syncEditorSelection(e.currentTarget)}
+              onMouseUp={(e) => syncEditorSelection(e.currentTarget)}
+              onTouchEnd={(e) => syncEditorSelection(e.currentTarget)}
               onContextMenu={handleEditorContextMenu}
-              placeholder="心若止水，笔墨纵横。沉浸挥毫，在此静心码字（选中文字右键可开启 Google 级 AI 润色与排版检阅）..."
+              placeholder="心若止水，笔墨纵横。沉浸挥毫，在此静心码字（选中文字右键或使用上方选区辅助栏开启 AI 润色、纠谬与快捷排版）..."
               className="w-full flex-1 p-6 sm:p-10 bg-transparent text-sm sm:text-base text-[#2C2C2C] dark:text-[#E2DFD8] leading-loose focus:outline-none resize-none font-serif max-w-4xl mx-auto"
             />
           </div>
@@ -2020,6 +2314,7 @@ export const AuthorStudioPage: React.FC = () => {
       <AuthorEditorContextMenu
         position={contextMenuPos}
         selectedText={selectedText}
+        quickAiRequest={quickAiRequest}
         onClose={() => setContextMenuPos(null)}
         onApplyMarkdown={handleApplyMarkdown}
         onReplaceSelectedText={handleReplaceSelectedText}

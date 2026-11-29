@@ -7,6 +7,8 @@ import {
   applyUiScale,
   getSavedUiScale,
   verifyOfflineCacheIntegrity,
+  isPackagedNativeShell,
+  isInsecureHttpContext,
 } from './utils/cryptoVault';
 
 // Initialize lightweight runtime integrity protection & security watermarking
@@ -15,8 +17,10 @@ protectAppRuntime();
 // Apply user saved UI scale for varied screen resolutions
 applyUiScale(getSavedUiScale());
 
-// Register PWA service worker for offline storage (PWA / APK / EXE dual-mode)
-if ('serviceWorker' in navigator) {
+// Register PWA service worker for web/PWA offline storage (skip inside Capacitor/Tauri/Electron shells or insecure HTTP)
+const isBundledShell = isPackagedNativeShell();
+const isInsecureHttp = isInsecureHttpContext();
+if ('serviceWorker' in navigator && !isBundledShell && !isInsecureHttp) {
   registerSW({
     immediate: true,
     onOfflineReady() {

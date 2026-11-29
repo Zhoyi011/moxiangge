@@ -20,6 +20,8 @@ import {
   revokeAllOtherDevices,
 } from '../services/db';
 import { getVaultStorageUsage, clearOfflineVault } from '../utils/cryptoVault';
+import { copyTextWithFallback } from '../utils/clipboard';
+import { clearLocalSessionData } from '../utils/localSessionStore';
 import {
   User,
   Shield,
@@ -55,7 +57,15 @@ import {
 } from 'lucide-react';
 
 export const ProfilePage: React.FC<{ onStartTour: () => void }> = ({ onStartTour }) => {
-  const { user, userProfile, refreshProfile, signOutUser, setIsLoginModalOpen } = useAuth();
+  const {
+    user,
+    userProfile,
+    isCloudAuthenticated,
+    refreshProfile,
+    updateLocalProfile,
+    signOutUser,
+    setIsLoginModalOpen,
+  } = useAuth();
   const { showToast, showConfirm } = useToast();
   const { isDarkMode, toggleDarkMode, readerPalette, setReaderPalette } = useTheme();
   const { currentFont, setFont, availableFonts } = useFont();
@@ -114,7 +124,10 @@ export const ProfilePage: React.FC<{ onStartTour: () => void }> = ({ onStartTour
   };
 
   const loadDevices = async () => {
-    if (!user) return;
+    if (!user || !isCloudAuthenticated) {
+      setDevices([]);
+      return;
+    }
     setIsLoadingDevices(true);
     try {
       const list = await fetchUserDeviceSessions(user.uid);
@@ -134,7 +147,7 @@ export const ProfilePage: React.FC<{ onStartTour: () => void }> = ({ onStartTour
     if (user && (settingsSection === 'devices' || activeTab === 'settings')) {
       loadDevices();
     }
-  }, [user, settingsSection, activeTab]);
+  }, [user, isCloudAuthenticated, settingsSection, activeTab]);
 
   useEffect(() => {
     if (userProfile) {
@@ -213,7 +226,7 @@ export const ProfilePage: React.FC<{ onStartTour: () => void }> = ({ onStartTour
     e.preventDefault();
     setSaving(true);
     try {
-      await createOrUpdateUserProfile(user.uid, {
+      const nextPayload = {
         displayName: displayName.trim(),
         bio: bio.trim(),
         birthday,
@@ -224,10 +237,16 @@ export const ProfilePage: React.FC<{ onStartTour: () => void }> = ({ onStartTour
           anonymousComment,
           favoriteGenres: selectedGenres,
         },
-      });
-      await refreshProfile();
+      };
+      if (isCloudAuthenticated) {
+        await createOrUpdateUserProfile(user.uid, nextPayload);
+        await refreshProfile();
+        showToast('基础名籍修撰成功，已同步至云端！', 'success');
+      } else {
+        updateLocalProfile(nextPayload);
+        showToast('已更新本地体验名籍（登录 Google 账号后可云端同步）', 'success');
+      }
       setSavedFeedback(true);
-      showToast('基础名籍修撰成功，已同步至云端！', 'success');
       setTimeout(() => setSavedFeedback(false), 2500);
     } catch (e) {
       console.error('Failed to update profile:', e);
@@ -287,6 +306,10 @@ export const ProfilePage: React.FC<{ onStartTour: () => void }> = ({ onStartTour
 
   // Kick out single device
   const handleRevokeDevice = async (targetDeviceId: string, deviceName: string) => {
+    if (!isCloudAuthenticated) {
+      showToast('本地体验模式无云端设备列表，请使用 Google 官方账号登录。', 'info');
+      return;
+    }
     showConfirm({
       title: '确认踢出登录设备？',
       message: `确定要强制踢出「${deviceName}」吗？下线后该设备的登录凭据将即刻失效并销毁。`,
@@ -307,6 +330,10 @@ export const ProfilePage: React.FC<{ onStartTour: () => void }> = ({ onStartTour
 
   // Kick out all other devices
   const handleRevokeAllOthers = async () => {
+    if (!isCloudAuthenticated) {
+      showToast('本地体验模式无云端设备列表，请使用 Google 官方账号登录。', 'info');
+      return;
+    }
     showConfirm({
       title: '一键踢出其他所有设备？',
       message: '确定要踢出除当前本机外的所有其他已授权设备吗？此操作将立即吊销所有异地会话凭据。',
@@ -340,7 +367,11 @@ export const ProfilePage: React.FC<{ onStartTour: () => void }> = ({ onStartTour
       onConfirm: async () => {
         setIsDeletingAccount(true);
         try {
-          await deleteUserProfile(user.uid);
+          if (isCloudAuthenticated) {
+            await deleteUserProfile(user.uid);
+          } else {
+            clearLocalSessionData(user.uid);
+          }
           await clearOfflineVault();
           showToast('账号文籍已从墨香阁封存注销。后会有期，江湖再见！', 'info');
           await signOutUser();
@@ -1266,9 +1297,13 @@ export const ProfilePage: React.FC<{ onStartTour: () => void }> = ({ onStartTour
                     <motion.button
                       whileHover={{ scale: 1.05 }}
                       whileTap={{ scale: 0.95 }}
-                      onClick={() => {
-                        navigator.clipboard.writeText('zhoyi.lee@gmail.com');
-                        showToast('掌印司信箱已复制至剪贴板！', 'success');
+                      onClick={async () => {
+                        const copied = await copyTextWithFallback('zhoyi.lee@gmail.com');
+                        if (copied) {
+                          showToast('掌印司信箱已复制至剪贴板！', 'success');
+                        } else {
+                          showToast('当前环境剪贴板写入受限，请手动复制：zhoyi.lee@gmail.com', 'warning');
+                        }
                       }}
                       className="px-3.5 py-1.5 rounded-lg border border-[#9B2C2C]/40 text-[#9B2C2C] dark:text-[#E05D5D] text-xs flex items-center space-x-1 cursor-pointer"
                     >

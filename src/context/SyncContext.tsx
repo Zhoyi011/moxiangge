@@ -5,8 +5,16 @@
 
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { getQueuedTasks, processSyncQueue, enqueueTask, SyncTask } from '../utils/syncQueue';
-import { executeCheckInTransaction, saveReadingBookmark, getReadingBookmark, toggleCommentLike, BookshelfItem } from '../services/db';
+import {
+  executeCheckInTransaction,
+  saveReadingBookmark,
+  getReadingBookmark,
+  toggleCommentLike,
+  BookshelfItem,
+} from '../services/db';
 import { saveLocalProgress, getLocalProgress } from '../services/offlineStorage';
+import { hasFirebaseAuthSession } from '../services/firebase';
+import { isLocalDemoUid, upsertLocalBookshelfItem } from '../utils/localSessionStore';
 
 interface SyncProgressPayload {
   userId: string;
@@ -30,6 +38,11 @@ interface SyncContextType {
 }
 
 const SyncContext = createContext<SyncContextType | undefined>(undefined);
+
+function canSyncCloudForUser(uid?: string | null): boolean {
+  if (!uid || isLocalDemoUid(uid)) return false;
+  return hasFirebaseAuthSession(uid);
+}
 
 export const SyncProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [isOnline, setIsOnline] = useState<boolean>(navigator.onLine);
@@ -59,7 +72,24 @@ export const SyncProvider: React.FC<{ children: React.ReactNode }> = ({ children
       console.warn('Local progress save warning:', e);
     }
 
-    // 2. Persist to Firestore if online, otherwise enqueue offline task
+    // 2. For local guest/demo sessions without Firebase Auth, store locally without hitting protected Firestore rules
+    if (!canSyncCloudForUser(payload.userId)) {
+      if (isLocalDemoUid(payload.userId)) {
+        upsertLocalBookshelfItem(payload.userId, {
+          userId: payload.userId,
+          bookId: payload.bookId,
+          bookTitle: payload.bookTitle || '墨香佳作',
+          coverUrl: payload.coverUrl || '',
+          authorName: payload.authorName || '青莲散人',
+          lastReadChapterIndex: payload.chapterIndex,
+          charOffset: payload.charOffset,
+          readPercentage: payload.percentage,
+        });
+      }
+      return;
+    }
+
+    // 3. Persist to Firestore for authenticated cloud users, or queue offline sync
     if (navigator.onLine) {
       try {
         await saveReadingBookmark({
@@ -106,11 +136,10 @@ export const SyncProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const restoreReadingProgress = async (userId: string, bookId: string): Promise<BookshelfItem | null> => {
     if (!userId || !bookId) return null;
     try {
-      // Prioritize cloud Firestore state for seamless cross-device resumption
-      if (navigator.onLine) {
+      // Only query protected Firestore bookshelf collection when genuine Firebase Auth exists
+      if (navigator.onLine && canSyncCloudForUser(userId)) {
         const cloudBookmark = await getReadingBookmark(userId, bookId);
         if (cloudBookmark) {
-          // Also update local store with latest cloud state
           await saveLocalProgress({
             bookId: cloudBookmark.bookId,
             bookTitle: cloudBookmark.bookTitle,
@@ -125,7 +154,6 @@ export const SyncProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       }
 
-      // Fallback to local storage if offline or not found in cloud
       const local = await getLocalProgress(bookId);
       if (local) {
         return {
@@ -146,17 +174,19 @@ export const SyncProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const triggerSync = async () => {
-    if (!navigator.onLine || isSyncing) return;
+    if (!navigator.onLine || isSyncing || !hasFirebaseAuthSession()) return;
     setIsSyncing(true);
 
     try {
       await processSyncQueue(async (task: SyncTask) => {
         try {
           if (task.type === 'check_in') {
+            if (!canSyncCloudForUser(task.payload.userId)) return true;
             await executeCheckInTransaction(task.payload.userId);
             return true;
           }
           if (task.type === 'reading_progress') {
+            if (!canSyncCloudForUser(task.payload.userId)) return true;
             await saveReadingBookmark({
               userId: task.payload.userId,
               bookId: task.payload.bookId,
@@ -170,6 +200,7 @@ export const SyncProvider: React.FC<{ children: React.ReactNode }> = ({ children
             return true;
           }
           if (task.type === 'like_comment') {
+            if (!hasFirebaseAuthSession()) return false;
             await toggleCommentLike(task.payload.commentId, task.payload.increment || 1);
             return true;
           }
@@ -188,7 +219,7 @@ export const SyncProvider: React.FC<{ children: React.ReactNode }> = ({ children
   useEffect(() => {
     const handleOnline = () => {
       setIsOnline(true);
-      triggerSync();
+      void triggerSync();
     };
 
     const handleOffline = () => {
@@ -198,9 +229,8 @@ export const SyncProvider: React.FC<{ children: React.ReactNode }> = ({ children
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
 
-    // Initial check
     if (navigator.onLine) {
-      triggerSync();
+      void triggerSync();
     }
 
     const interval = setInterval(refreshCount, 5000);

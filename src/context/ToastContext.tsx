@@ -52,7 +52,7 @@ export const ToastProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       {children}
 
       {/* Floating Ancient Ink Toasts */}
-      <div className="fixed top-5 right-5 z-[99999] flex flex-col space-y-2.5 max-w-sm pointer-events-none">
+      <div className="fixed top-[max(1.25rem,env(safe-area-inset-top,0px))] right-[max(1rem,env(safe-area-inset-right,0px))] left-[max(1rem,env(safe-area-inset-left,0px))] sm:left-auto z-[99999] flex flex-col space-y-2.5 max-w-sm pointer-events-none">
         {toasts.map(t => (
           <div
             key={t.id}

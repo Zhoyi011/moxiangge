@@ -17,7 +17,12 @@ import { ParagraphCommentDrawer } from './ParagraphCommentDrawer';
 import { RewardModal } from './RewardModal';
 import { useLanguage } from '../context/LanguageContext';
 import { useSync } from '../context/SyncContext';
-import { attachKeyboardTheftPrevention, activateDevtoolProtection } from '../services/copyrightProtection';
+import { attachKeyboardTheftPrevention } from '../services/copyrightProtection';
+import {
+  setNativeVolumeKeyCapture,
+  addNativeVolumeKeyListener,
+  isNativeAndroidVolumeKeySupported,
+} from '../utils/volumeKeyBridge';
 import { MarginAnnotationModal } from './MarginAnnotationModal';
 import { ReadingNotesDrawer } from './ReadingNotesDrawer';
 import { MarginNoteSticky } from './MarginNoteSticky';
@@ -80,7 +85,9 @@ export const ReaderView: React.FC = () => {
     ambianceType,
     setAmbianceType,
     customAudioUrl,
-    setCustomAudioUrl,
+    loadAndPlayCustomAudio,
+    ambianceNotice,
+    isAmbianceFallback,
     isAutoFlip,
     setIsAutoFlip,
     autoFlipSeconds,
@@ -91,7 +98,7 @@ export const ReaderView: React.FC = () => {
 
   const { readerPalette, setReaderPalette, brightness, setBrightness } = useTheme();
   const { currentFont, setFont, availableFonts } = useFont();
-  const { user } = useAuth();
+  const { user, isCloudAuthenticated } = useAuth();
   const { showToast } = useToast();
   const { t, scriptMode, toggleScriptMode } = useLanguage();
 
@@ -127,7 +134,7 @@ export const ReaderView: React.FC = () => {
   const [annotatingParagraph, setAnnotatingParagraph] = useState<{ index: number; snippet: string } | null>(null);
 
   const loadNotes = useCallback(async () => {
-    if (user && activeBook) {
+    if (user && isCloudAuthenticated && activeBook) {
       try {
         const list = await fetchUserReadingNotes(user.uid, activeBook.id);
         setReadingNotes(list);
@@ -137,7 +144,7 @@ export const ReaderView: React.FC = () => {
     } else {
       setReadingNotes([]);
     }
-  }, [user, activeBook]);
+  }, [user, isCloudAuthenticated, activeBook]);
 
   useEffect(() => {
     loadNotes();
@@ -274,8 +281,8 @@ export const ReaderView: React.FC = () => {
   useEffect(() => {
     if (!currentChapter) return;
 
-    // Allocate safe height so text fits completely without vertical scrollbar
-    const safeUsableHeight = Math.max(260, dimensions.height - 180);
+    // Allocate safe height so text fits completely without vertical scrollbar across notched screens
+    const safeUsableHeight = Math.max(260, dimensions.height - 200);
 
     const slices = calculateVirtualPages(currentChapter.content, {
       containerWidth: dimensions.width,
@@ -421,36 +428,150 @@ export const ReaderView: React.FC = () => {
     }
   };
 
-  // Hardware Key Listeners: Keyboard (EXE/PWA) & Volume Keys (APK/PWA)
+  const turnPageByDirection = useCallback(
+    (direction: 'next' | 'prev') => {
+      if (readingMode === 'page') {
+        if (direction === 'next') {
+          nextPage();
+        } else {
+          prevPage();
+        }
+        return;
+      }
+
+      const container = scrollContainerRef.current;
+      if (!container) {
+        if (direction === 'next') nextPage();
+        else prevPage();
+        return;
+      }
+
+      const step = Math.max(200, Math.round(container.clientHeight * 0.82));
+      const atBottom = container.scrollTop + container.clientHeight >= container.scrollHeight - 8;
+      const atTop = container.scrollTop <= 8;
+
+      if (direction === 'next') {
+        if (atBottom) {
+          nextPage();
+        } else {
+          container.scrollBy({ top: step, behavior: 'smooth' });
+        }
+      } else {
+        if (atTop) {
+          prevPage();
+        } else {
+          container.scrollBy({ top: -step, behavior: 'smooth' });
+        }
+      }
+    },
+    [readingMode, nextPage, prevPage]
+  );
+
+  // Hardware Key Listeners: Keyboard (EXE/PWA) & Browser Volume Keys
   useEffect(() => {
     if (!isReaderOpen || isPiP) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isEditable =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable);
+      if (isEditable) return;
+
       if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') {
         e.preventDefault();
-        nextPage();
+        turnPageByDirection('next');
       } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
         e.preventDefault();
-        prevPage();
+        turnPageByDirection('prev');
       } else if (e.key === 'Escape') {
         setShowControls((prev) => !prev);
       }
 
-      // Hardware Volume Keys for Mobile APK & PWA
+      // Hardware Volume Keys emitted on Web / Desktop / Keyboard
       if (enableVolumeKeys) {
         if (e.key === 'VolumeDown' || e.code === 'AudioVolumeDown') {
           e.preventDefault();
-          nextPage();
+          turnPageByDirection('next');
         } else if (e.key === 'VolumeUp' || e.code === 'AudioVolumeUp') {
           e.preventDefault();
-          prevPage();
+          turnPageByDirection('prev');
         }
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isReaderOpen, isPiP, nextPage, prevPage, enableVolumeKeys]);
+  }, [isReaderOpen, isPiP, turnPageByDirection, enableVolumeKeys]);
+
+  // Native Capacitor Android Physical Volume Key Interception
+  // Automatically releases back to Android system volume when drawer/modal is open or reader closes.
+  const hasActiveReaderOverlay =
+    showSettingsDrawer ||
+    showConsoleDrawer ||
+    showChapterCatalog ||
+    showNotesDrawer ||
+    Boolean(selectedParagraph) ||
+    showAnnotationModal ||
+    showRewardModal;
+
+  const shouldCaptureNativeVolumeKeys =
+    isReaderOpen && !isPiP && enableVolumeKeys && !hasActiveReaderOverlay;
+
+  useEffect(() => {
+    if (!isNativeAndroidVolumeKeySupported()) return;
+
+    let active = true;
+    let removeListener: (() => void) | null = null;
+
+    const syncCapture = () => {
+      const enabled =
+        active &&
+        shouldCaptureNativeVolumeKeys &&
+        (typeof document === 'undefined' || document.visibilityState === 'visible');
+      void setNativeVolumeKeyCapture(enabled);
+    };
+
+    syncCapture();
+
+    if (shouldCaptureNativeVolumeKeys) {
+      void addNativeVolumeKeyListener((direction) => {
+        if (!active) return;
+        const activeEl = document.activeElement as HTMLElement | null;
+        if (
+          activeEl &&
+          (activeEl.tagName === 'INPUT' ||
+            activeEl.tagName === 'TEXTAREA' ||
+            activeEl.isContentEditable)
+        ) {
+          return;
+        }
+        turnPageByDirection(direction);
+      }).then((cleanup) => {
+        if (!active) {
+          cleanup();
+        } else {
+          removeListener = cleanup;
+        }
+      });
+    }
+
+    const handleVisibilityOrFocus = () => syncCapture();
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+
+    return () => {
+      active = false;
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      if (removeListener) {
+        removeListener();
+      }
+      void setNativeVolumeKeyCapture(false);
+    };
+  }, [shouldCaptureNativeVolumeKeys, turnPageByDirection]);
 
   // Idle Auto-Flip Loop (挂机自动翻页)
   useEffect(() => {
@@ -676,7 +797,7 @@ export const ReaderView: React.FC = () => {
 
       {/* Active Idle Auto-Flip Pill Badge */}
       {isAutoFlip && (
-        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1 rounded-full bg-amber-600/90 text-white backdrop-blur-md shadow-lg text-[11px] font-serif flex items-center space-x-2 animate-pulse">
+        <div className="absolute top-[calc(4.25rem+env(safe-area-inset-top,0px))] left-1/2 -translate-x-1/2 z-30 px-3.5 py-1 rounded-full bg-amber-600/90 text-white backdrop-blur-md shadow-lg text-[11px] font-serif flex items-center space-x-2 animate-pulse">
           <Clock className="w-3.5 h-3.5" />
           <span>挂机自动翻页中 (每 {autoFlipSeconds} 秒翻卷)</span>
           <button
@@ -692,7 +813,7 @@ export const ReaderView: React.FC = () => {
       {/* Top Navigation Bar                                       */}
       {/* ======================================================== */}
       <div
-        className={`absolute top-0 left-0 right-0 z-20 px-4 py-2.5 sm:py-3 border-b flex items-center justify-between transition-all duration-300 shadow-xs ${
+        className={`absolute top-0 left-0 right-0 z-20 pt-[calc(0.625rem+env(safe-area-inset-top,0px))] sm:pt-[calc(0.75rem+env(safe-area-inset-top,0px))] pb-2.5 sm:pb-3 pl-[max(1rem,env(safe-area-inset-left,0px))] pr-[max(1rem,env(safe-area-inset-right,0px))] border-b flex items-center justify-between transition-all duration-300 shadow-xs ${
           showControls
             ? 'translate-y-0 opacity-100'
             : '-translate-y-full opacity-0 pointer-events-none'
@@ -929,7 +1050,7 @@ export const ReaderView: React.FC = () => {
                   e.preventDefault();
                   showToast('【墨香阁版权防盗】正版文墨，禁止复制！', 'warning');
                 }}
-                className="flex-1 max-w-4xl mx-auto w-full px-6 sm:px-12 pt-16 pb-28 leading-relaxed select-none overflow-y-auto overflow-x-hidden no-scrollbar"
+                className="flex-1 max-w-4xl mx-auto w-full px-[max(1.5rem,env(safe-area-inset-left,0px))] sm:px-[max(3rem,env(safe-area-inset-left,0px))] pt-[calc(4.5rem+env(safe-area-inset-top,0px))] pb-[calc(7rem+env(safe-area-inset-bottom,0px))] leading-relaxed select-none overflow-y-auto overflow-x-hidden no-scrollbar"
                 style={{
                   fontSize: `${fontSize}px`,
                   lineHeight: lineHeight,
@@ -1086,7 +1207,7 @@ export const ReaderView: React.FC = () => {
                   e.preventDefault();
                   showToast('【墨香阁版权防盗】正版文墨，禁止复制！', 'warning');
                 }}
-                className="flex-1 max-w-4xl mx-auto w-full px-6 sm:px-12 pt-16 pb-28 sm:pb-36 flex flex-col justify-start reader-content overflow-hidden !overflow-hidden max-h-full leading-relaxed select-none pointer-events-auto no-scrollbar"
+                className="flex-1 max-w-4xl mx-auto w-full px-[max(1.5rem,env(safe-area-inset-left,0px))] sm:px-[max(3rem,env(safe-area-inset-left,0px))] pt-[calc(4.5rem+env(safe-area-inset-top,0px))] pb-[calc(7rem+env(safe-area-inset-bottom,0px))] sm:pb-[calc(9rem+env(safe-area-inset-bottom,0px))] flex flex-col justify-start reader-content overflow-hidden !overflow-hidden max-h-full leading-relaxed select-none pointer-events-auto no-scrollbar"
                 style={{
                   fontSize: `${fontSize}px`,
                   lineHeight: lineHeight,
@@ -1182,7 +1303,7 @@ export const ReaderView: React.FC = () => {
 
         {/* Bottom Persistent Micro-Anchor Bar */}
         <div
-          className="px-6 py-2 flex items-center justify-between text-[11px] opacity-70 border-t select-none bg-inherit"
+          className="pl-[max(1.5rem,env(safe-area-inset-left,0px))] pr-[max(1.5rem,env(safe-area-inset-right,0px))] pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] flex items-center justify-between text-[11px] opacity-70 border-t select-none bg-inherit"
           style={{ borderColor: currentPalette.border }}
         >
           <span className="truncate max-w-[200px]">
@@ -1207,7 +1328,7 @@ export const ReaderView: React.FC = () => {
       {/* Bottom Floating Control Bar (Non-penetrating & No clash) */}
       {/* ======================================================== */}
       <div
-        className={`absolute bottom-0 left-0 right-0 z-20 px-4 sm:px-6 py-3 border-t flex flex-col space-y-2.5 transition-all duration-300 shadow-xl backdrop-blur-md ${
+        className={`absolute bottom-0 left-0 right-0 z-20 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] pl-[max(1rem,env(safe-area-inset-left,0px))] pr-[max(1rem,env(safe-area-inset-right,0px))] sm:pl-[max(1.5rem,env(safe-area-inset-left,0px))] sm:pr-[max(1.5rem,env(safe-area-inset-right,0px))] border-t flex flex-col space-y-2.5 transition-all duration-300 shadow-xl backdrop-blur-md ${
           showControls
             ? 'translate-y-0 opacity-100'
             : 'translate-y-full opacity-0 pointer-events-none'
@@ -1395,7 +1516,7 @@ export const ReaderView: React.FC = () => {
                 }
               }}
               onClick={(e) => e.stopPropagation()}
-              className="relative w-full md:max-w-md max-h-[90vh] md:max-h-full md:h-full flex flex-col justify-between p-6 border-t md:border-t-0 md:border-l rounded-t-2xl md:rounded-none shadow-2xl overflow-y-auto z-10 font-serif"
+              className="relative w-full md:max-w-md max-h-[90vh] md:max-h-full md:h-full flex flex-col justify-between px-6 pt-6 md:pt-[max(1.5rem,env(safe-area-inset-top,0px))] pb-[max(1.5rem,env(safe-area-inset-bottom,0px))] border-t md:border-t-0 md:border-l rounded-t-2xl md:rounded-none shadow-2xl overflow-y-auto z-10 font-serif"
               style={{
                 backgroundColor: currentPalette.cardBg,
                 borderColor: currentPalette.border,
@@ -1514,16 +1635,23 @@ export const ReaderView: React.FC = () => {
                         className="flex-1 px-3 py-1.5 rounded-lg bg-black/5 dark:bg-white/5 border border-[#E2DDD0] dark:border-[#2E343B] text-xs focus:outline-none focus:border-[#9B2C2C]"
                       />
                       <button
-                        onClick={() => {
-                          setCustomAudioUrl(inputCustomUrl.trim());
-                          setAmbianceType('custom');
-                          showToast('自定义音频源已载入！', 'success');
+                        onClick={async () => {
+                          const ok = await loadAndPlayCustomAudio(inputCustomUrl);
+                          if (ok) {
+                            showToast('自定义音频源已载入并开始伴读！', 'success');
+                          }
                         }}
-                        className="px-3 py-1.5 rounded-lg bg-[#9B2C2C] text-white text-xs cursor-pointer font-serif"
+                        className="px-3 py-1.5 rounded-lg bg-[#9B2C2C] text-white text-xs cursor-pointer font-serif shrink-0"
                       >
                         载入
                       </button>
                     </div>
+                    {ambianceNotice && (
+                      <div className="text-[11px] leading-relaxed px-2.5 py-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-300">
+                        {isAmbianceFallback ? '【声景自动降级】' : '【伴读提示】'}
+                        {ambianceNotice}
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -1610,7 +1738,7 @@ export const ReaderView: React.FC = () => {
                 }
               }}
               onClick={(e) => e.stopPropagation()}
-              className="relative w-full md:max-w-sm max-h-[90vh] md:max-h-full md:h-full flex flex-col justify-between border-t md:border-t-0 md:border-r rounded-t-2xl md:rounded-none shadow-2xl p-4 z-10 font-serif"
+              className="relative w-full md:max-w-sm max-h-[90vh] md:max-h-full md:h-full flex flex-col justify-between px-4 pt-4 md:pt-[max(1rem,env(safe-area-inset-top,0px))] pb-[max(1rem,env(safe-area-inset-bottom,0px))] border-t md:border-t-0 md:border-r rounded-t-2xl md:rounded-none shadow-2xl z-10 font-serif"
               style={{
                 backgroundColor: currentPalette.bg,
                 borderColor: currentPalette.border,
@@ -1688,7 +1816,7 @@ export const ReaderView: React.FC = () => {
                 }
               }}
               onClick={(e) => e.stopPropagation()}
-              className="relative w-full md:max-w-md max-h-[90vh] md:max-h-full md:h-full flex flex-col justify-between p-6 border-t md:border-t-0 md:border-l rounded-t-2xl md:rounded-none shadow-2xl overflow-y-auto z-10 font-serif"
+              className="relative w-full md:max-w-md max-h-[90vh] md:max-h-full md:h-full flex flex-col justify-between px-6 pt-6 md:pt-[max(1.5rem,env(safe-area-inset-top,0px))] pb-[max(1.5rem,env(safe-area-inset-bottom,0px))] border-t md:border-t-0 md:border-l rounded-t-2xl md:rounded-none shadow-2xl overflow-y-auto z-10 font-serif"
               style={{
                 backgroundColor: currentPalette.cardBg,
                 borderColor: currentPalette.border,
@@ -1911,7 +2039,7 @@ export const ReaderView: React.FC = () => {
                     <div>
                       <span className="text-xs font-bold font-serif">音量键翻页</span>
                       <p className="text-[10px] opacity-70">
-                        移动端/APK 单手握持按音量上下键翻页
+                        Android APK / 移动端阅读时按音量上下键翻页；打开控制台或切至后台时自动恢复系统音量调节
                       </p>
                     </div>
                   </div>

@@ -25,7 +25,7 @@ export const ProfileCompleteModal: React.FC<ProfileCompleteModalProps> = ({
   onClose,
   onCompleted,
 }) => {
-  const { user, userProfile, refreshProfile } = useAuth();
+  const { user, userProfile, isCloudAuthenticated, refreshProfile, updateLocalProfile } = useAuth();
   const { showToast } = useToast();
   const [displayName, setDisplayName] = useState<string>(
     userProfile?.displayName || user?.displayName || '青衫墨客'
@@ -91,12 +91,17 @@ export const ProfileCompleteModal: React.FC<ProfileCompleteModalProps> = ({
               showToast(safety.reason || '画卷涉嫌不雅违规，未予通过，请重选清雅之作！', 'error');
               return;
             }
+            setAvatarUrl(webpData);
+            if (safety.skipped && safety.notice) {
+              showToast(safety.notice, 'warning');
+            } else {
+              showToast('画卷已通过墨香鉴图司清雅安全查验！', 'success');
+            }
           } catch (err) {
             console.warn('NSFW filter notice:', err);
+            setAvatarUrl(webpData);
+            showToast('鉴图服务暂不可用，已暂先保存头像，请确保画卷清雅合规。', 'warning');
           }
-
-          setAvatarUrl(webpData);
-          showToast('画卷已通过墨香鉴图司清雅安全查验！', 'success');
         }
       };
       img.src = event.target?.result as string;
@@ -117,7 +122,7 @@ export const ProfileCompleteModal: React.FC<ProfileCompleteModalProps> = ({
 
     setSaving(true);
     try {
-      await createOrUpdateUserProfile(user.uid, {
+      const payload = {
         displayName: nameFilter.cleanText,
         birthday,
         bio: bioFilter.cleanText,
@@ -126,8 +131,13 @@ export const ProfileCompleteModal: React.FC<ProfileCompleteModalProps> = ({
           ...userProfile?.preferences,
           favoriteGenres: selectedGenres,
         },
-      });
-      await refreshProfile();
+      };
+      if (isCloudAuthenticated) {
+        await createOrUpdateUserProfile(user.uid, payload);
+        await refreshProfile();
+      } else {
+        updateLocalProfile(payload);
+      }
       onClose();
       onCompleted();
     } catch (e) {

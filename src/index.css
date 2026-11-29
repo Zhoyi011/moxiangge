@@ -5,14 +5,57 @@
 @layer base {
   @font-face {
     font-family: 'ZiQu MoXiang';
-    src: local('LXGW WenKai Screen'), local('LXGW WenKai'), local('STKaiti'), local('KaiTi'), local('楷体'), local('FangSong'), local('仿宋');
+    src:
+      local('LXGW WenKai Screen'),
+      local('LXGW WenKai'),
+      local('LXGW WenKai Mono'),
+      local('Kaiti SC'),
+      local('STKaiti'),
+      local('KaiTi'),
+      local('楷体'),
+      local('AR PL UKai CN'),
+      local('AR PL KaitiM GB'),
+      local('FandolKai'),
+      local('Noto Serif CJK SC'),
+      local('Source Han Serif SC'),
+      local('Source Han Serif CN'),
+      local('STFangsong'),
+      local('FangSong'),
+      local('仿宋'),
+      local('WenQuanYi Zen Hei'),
+      local('Noto Sans CJK SC');
     font-weight: 300 900;
     font-style: normal;
     font-display: swap;
   }
 
+  /* Local offline / Linux fallback aliases when remote CDN fonts are unreachable */
+  @font-face {
+    font-family: 'MoXiang Local Classical';
+    src:
+      local('Noto Serif CJK SC'),
+      local('Source Han Serif SC'),
+      local('Source Han Serif CN'),
+      local('Songti SC'),
+      local('STSong'),
+      local('SimSun'),
+      local('AR PL UMing CN'),
+      local('AR PL SungtiL GB'),
+      local('FandolSong'),
+      local('WenQuanYi Zen Hei'),
+      local('WenQuanYi Micro Hei'),
+      local('Noto Sans CJK SC'),
+      local('Droid Sans Fallback');
+    font-weight: 300 900;
+    font-style: normal;
+    font-display: swap;
+    ascent-override: 92%;
+    descent-override: 22%;
+    line-gap-override: 0%;
+  }
+
   :root {
-    --moxiang-font-family: 'ZiQu MoXiang', 'LXGW WenKai Screen', 'LXGW WenKai', 'STKaiti', 'KaiTi', '楷体', 'FangSong', 'Songti SC', 'SimSun', serif;
+    --moxiang-font-family: 'ZiQu MoXiang', 'LXGW WenKai Screen', 'LXGW WenKai', 'Kaiti SC', 'STKaiti', 'KaiTi', '楷体', 'AR PL UKai CN', 'AR PL KaitiM GB', 'FandolKai', 'Noto Serif CJK SC', 'Source Han Serif SC', 'Source Han Serif CN', 'Noto Serif SC', 'FangSong', 'Songti SC', 'SimSun', 'WenQuanYi Zen Hei', 'Noto Sans CJK SC', 'MoXiang Local Classical', serif;
     --paper-bg: #F8F5EC;
     --paper-card: #F2EFE5;
     --paper-border: #E2DDD0;
@@ -22,6 +65,10 @@
     --sandalwood: #5C3A21;
     --cinnabar: #B83A3A;
     --diamond-gold: #D4AF37;
+  }
+
+  html[data-font-fallback="local"] {
+    --moxiang-font-family: 'ZiQu MoXiang', 'MoXiang Local Classical', 'Kaiti SC', 'STKaiti', 'KaiTi', '楷体', 'AR PL UKai CN', 'AR PL KaitiM GB', 'FandolKai', 'Noto Serif CJK SC', 'Source Han Serif SC', 'Source Han Serif CN', 'STFangsong', 'FangSong', 'Songti SC', 'SimSun', 'AR PL UMing CN', 'FandolSong', 'WenQuanYi Zen Hei', 'Noto Sans CJK SC', 'Droid Sans Fallback', serif;
   }
 
   .dark {
@@ -103,5 +150,28 @@
   background-color: var(--paper-card) !important;
   box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.15) !important;
   font-family: var(--moxiang-font-family) !important;
+}
+
+@layer utilities {
+  .pt-safe {
+    padding-top: env(safe-area-inset-top, 0px);
+  }
+  .pb-safe {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  .pl-safe {
+    padding-left: env(safe-area-inset-left, 0px);
+  }
+  .pr-safe {
+    padding-right: env(safe-area-inset-right, 0px);
+  }
+  .px-safe {
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
+  }
+  .py-safe {
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
 }
 

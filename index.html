@@ -17,20 +17,41 @@
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
 
-    <!-- Classical Chinese Calligraphy Web Fonts (Google Fonts + LXGW WenKai Screen CDN) -->
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/lxgw-wenkai-screen-webfont@1.1.0/style.css" />
+    <!-- Classical Chinese Calligraphy Web Fonts (Non-blocking with graceful offline/Linux fallback) -->
+    <link
+      rel="stylesheet"
+      href="https://cdn.jsdelivr.net/npm/lxgw-wenkai-screen-webfont@1.1.0/style.css"
+      media="print"
+      onload="this.media='all'"
+      onerror="document.documentElement.dataset.fontFallback='local'"
+    />
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Ma+Shan+Zheng&family=Noto+Serif+SC:wght@300;400;500;600;700;900&family=Zhi+Mang+Xing&family=Long+Cang&display=swap" rel="stylesheet">
+    <link
+      href="https://fonts.googleapis.com/css2?family=Ma+Shan+Zheng&family=Noto+Serif+SC:wght@300;400;500;600;700;900&family=Zhi+Mang+Xing&family=Long+Cang&display=swap"
+      rel="stylesheet"
+      media="print"
+      onload="this.media='all'"
+      onerror="document.documentElement.dataset.fontFallback='local'"
+    />
+    <noscript>
+      <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/lxgw-wenkai-screen-webfont@1.1.0/style.css" />
+      <link href="https://fonts.googleapis.com/css2?family=Ma+Shan+Zheng&family=Noto+Serif+SC:wght@300;400;500;600;700;900&family=Zhi+Mang+Xing&family=Long+Cang&display=swap" rel="stylesheet" />
+    </noscript>
 
     <!-- FOUC Prevention & Initial Font/Theme Injection -->
     <script>
       (function() {
         try {
           var savedFont = localStorage.getItem('moxiang_font_family');
-          var fontVal = savedFont || "'ZiQu MoXiang', 'LXGW WenKai Screen', 'LXGW WenKai', 'STKaiti', 'KaiTi', '楷体', 'FangSong', 'Songti SC', 'SimSun', serif";
+          var defaultStack = "'ZiQu MoXiang', 'LXGW WenKai Screen', 'LXGW WenKai', 'Kaiti SC', 'STKaiti', 'KaiTi', '楷体', 'AR PL UKai CN', 'AR PL KaitiM GB', 'FandolKai', 'Noto Serif CJK SC', 'Source Han Serif SC', 'Source Han Serif CN', 'Noto Serif SC', 'FangSong', 'Songti SC', 'SimSun', 'WenQuanYi Zen Hei', 'Noto Sans CJK SC', serif";
+          var fontVal = savedFont || defaultStack;
           document.documentElement.style.setProperty('--moxiang-font-family', fontVal);
-          
+
+          if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            document.documentElement.dataset.fontFallback = 'local';
+          }
+
           var savedTheme = localStorage.getItem('moxiang_theme');
           if (savedTheme === 'dark' || (!savedTheme && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
             document.documentElement.classList.add('dark');

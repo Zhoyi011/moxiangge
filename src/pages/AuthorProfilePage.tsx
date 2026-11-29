@@ -21,6 +21,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { useReader } from '../context/ReaderContext';
 import { useToast } from '../context/ToastContext';
+import { copyTextWithFallback } from '../utils/clipboard';
 import {
   Feather,
   Heart,
@@ -48,7 +49,7 @@ interface AuthorProfilePageProps {
 }
 
 export const AuthorProfilePage: React.FC<AuthorProfilePageProps> = ({ authorId, onBack }) => {
-  const { user, userProfile, setIsLoginModalOpen } = useAuth();
+  const { user, userProfile, isCloudAuthenticated, setIsLoginModalOpen } = useAuth();
   const { openReader } = useReader();
   const { showToast } = useToast();
 
@@ -123,6 +124,11 @@ export const AuthorProfilePage: React.FC<AuthorProfilePageProps> = ({ authorId, 
       setIsLoginModalOpen(true);
       return;
     }
+    if (!isCloudAuthenticated) {
+      showToast('本地体验模式暂不支持关注作者，请使用 Google 官方账号登录后使用云端社交。', 'info');
+      setIsLoginModalOpen(true);
+      return;
+    }
     if (user.uid === authorId) {
       showToast('无法关注自己哦', 'info');
       return;
@@ -151,6 +157,11 @@ export const AuthorProfilePage: React.FC<AuthorProfilePageProps> = ({ authorId, 
   const handleSendCooperation = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) {
+      setIsLoginModalOpen(true);
+      return;
+    }
+    if (!isCloudAuthenticated) {
+      showToast('本地体验模式暂不支持递交合作书札，请使用 Google 官方账号登录后操作。', 'info');
       setIsLoginModalOpen(true);
       return;
     }
@@ -187,9 +198,13 @@ export const AuthorProfilePage: React.FC<AuthorProfilePageProps> = ({ authorId, 
     openReader(book, firstChapter, 0);
   };
 
-  const handleShare = () => {
-    navigator.clipboard.writeText(window.location.href);
-    showToast('作者主页链接已复制至剪贴板！', 'success');
+  const handleShare = async () => {
+    const copied = await copyTextWithFallback(window.location.href);
+    if (copied) {
+      showToast('作者主页链接已复制至剪贴板！', 'success');
+    } else {
+      showToast('当前环境剪贴板写入受限，请手动复制当前页面链接', 'warning');
+    }
   };
 
   if (loading) {

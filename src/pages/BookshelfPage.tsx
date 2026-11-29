@@ -9,6 +9,11 @@ import { useAuth } from '../context/AuthContext';
 import { useReader } from '../context/ReaderContext';
 import { useToast } from '../context/ToastContext';
 import { BookshelfItem, getUserBookshelf, fetchBookById, fetchChapters, saveReadingBookmark, DEFAULT_BOOK_COVER } from '../services/db';
+import { getAllLocalProgress } from '../services/offlineStorage';
+import { getLocalBookshelf, upsertLocalBookshelfItem } from '../utils/localSessionStore';
+import { Capacitor } from '@capacitor/core';
+import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
+import { Share } from '@capacitor/share';
 import { isChapterDownloaded } from '../utils/cryptoVault';
 import {
   Library,
@@ -29,7 +34,7 @@ import Fuse from 'fuse.js';
 import { useLanguage } from '../context/LanguageContext';
 
 export const BookshelfPage: React.FC<{ onExplore: () => void }> = ({ onExplore }) => {
-  const { user, setIsLoginModalOpen } = useAuth();
+  const { user, isCloudAuthenticated, setIsLoginModalOpen } = useAuth();
   const { openReader } = useReader();
   const { showToast } = useToast();
   const { t } = useLanguage();
@@ -51,7 +56,32 @@ export const BookshelfPage: React.FC<{ onExplore: () => void }> = ({ onExplore }
     if (!user) return;
     setLoading(true);
     try {
-      const items = await getUserBookshelf(user.uid);
+      let items: BookshelfItem[];
+      if (isCloudAuthenticated) {
+        items = await getUserBookshelf(user.uid);
+      } else {
+        const localShelf = getLocalBookshelf(user.uid);
+        const progressList = await getAllLocalProgress();
+        const byBook = new Map<string, BookshelfItem>();
+        localShelf.forEach((it) => byBook.set(it.bookId, it));
+        progressList.forEach((p) => {
+          if (!byBook.has(p.bookId)) {
+            byBook.set(p.bookId, {
+              id: `${user.uid}_${p.bookId}`,
+              userId: user.uid,
+              bookId: p.bookId,
+              bookTitle: p.bookTitle,
+              coverUrl: '',
+              authorName: '墨香佳作',
+              lastReadChapterIndex: p.chapterIndex || 1,
+              charOffset: p.charOffset || 0,
+              readPercentage: p.progressPercent || 0,
+              updatedAt: p.updatedAt,
+            });
+          }
+        });
+        items = Array.from(byBook.values());
+      }
       setShelfItems(items);
 
       // Check offline cached status for each book
@@ -70,7 +100,7 @@ export const BookshelfPage: React.FC<{ onExplore: () => void }> = ({ onExplore }
 
   useEffect(() => {
     loadShelf();
-  }, [user]);
+  }, [user, isCloudAuthenticated]);
 
   const handleContinueReading = async (item: BookshelfItem) => {
     const book = await fetchBookById(item.bookId);
@@ -82,20 +112,110 @@ export const BookshelfPage: React.FC<{ onExplore: () => void }> = ({ onExplore }
     openReader(book, targetChap, item.charOffset || 0);
   };
 
-  // Export Bookshelf and History as JSON
-  const handleExportJSON = () => {
+  // Export Bookshelf and History as JSON (cross-platform: Capacitor Native / Desktop Save As / Web Blob)
+  const handleExportJSON = async () => {
     if (shelfItems.length === 0) {
       showToast('书架空空如也，尚无可导出的典籍', 'info');
       return;
     }
-    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(shelfItems, null, 2));
-    const downloadAnchor = document.createElement('a');
-    downloadAnchor.setAttribute('href', dataStr);
-    downloadAnchor.setAttribute('download', `moxiang_bookshelf_backup_${Date.now()}.json`);
-    document.body.appendChild(downloadAnchor);
-    downloadAnchor.click();
-    downloadAnchor.remove();
-    showToast('书架卷宗已成功导出至本地 JSON 备份文件！', 'success');
+
+    const jsonText = JSON.stringify(shelfItems, null, 2);
+    const filename = `moxiang_bookshelf_backup_${Date.now()}.json`;
+
+    // 1. Capacitor Native (Android / iOS): Write UTF-8 .json into native cache and invoke system Share/Save sheet
+    if (Capacitor.isNativePlatform()) {
+      try {
+        const writeRes = await Filesystem.writeFile({
+          path: filename,
+          data: jsonText,
+          directory: Directory.Cache,
+          encoding: Encoding.UTF8,
+          recursive: true,
+        });
+
+        try {
+          await Filesystem.writeFile({
+            path: `moxiangge_exports/${filename}`,
+            data: jsonText,
+            directory: Directory.Data,
+            encoding: Encoding.UTF8,
+            recursive: true,
+          });
+        } catch {
+          // App sandbox mirror backup is optional
+        }
+
+        try {
+          await Share.share({
+            title: filename,
+            files: [writeRes.uri],
+            dialogTitle: '导出或保存书架备份 (.json)',
+          });
+          showToast(`已备好《${filename}》，请在系统面板中选择保存位置或分享应用`, 'success');
+        } catch (shareErr: unknown) {
+          const shareMsg = String((shareErr as { message?: string })?.message || '').toLowerCase();
+          if (shareMsg.includes('cancel') || shareMsg.includes('dismiss')) {
+            showToast(`已取消分享，书架备份副本已暂存应用目录：${filename}`, 'info');
+          } else {
+            showToast(`书架备份已写入设备缓存：${filename}`, 'success');
+          }
+        }
+      } catch (nativeErr: unknown) {
+        console.error('Native json export error:', nativeErr);
+        showToast(
+          `移动端导出失败：${(nativeErr as { message?: string })?.message || '文件系统权限异常'}`,
+          'error'
+        );
+      }
+      return;
+    }
+
+    // 2. Desktop / Chromium browsers supporting File System Access API (Save As dialog)
+    const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+    const winWithPicker = window as unknown as {
+      showSaveFilePicker?: (opts: {
+        suggestedName: string;
+        types: { description: string; accept: Record<string, string[]> }[];
+      }) => Promise<{
+        createWritable: () => Promise<{ write: (data: Blob) => Promise<void>; close: () => Promise<void> }>;
+      }>;
+    };
+
+    if (typeof winWithPicker.showSaveFilePicker === 'function') {
+      try {
+        const handle = await winWithPicker.showSaveFilePicker({
+          suggestedName: filename,
+          types: [{ description: '墨香阁书架备份 (.json)', accept: { 'application/json': ['.json'] } }],
+        });
+        const writable = await handle.createWritable();
+        await writable.write(blob);
+        await writable.close();
+        showToast('书架卷宗已成功导出至本地 JSON 备份文件！', 'success');
+        return;
+      } catch (pickerErr: unknown) {
+        if ((pickerErr as { name?: string })?.name === 'AbortError') {
+          showToast('已取消保存', 'info');
+          return;
+        }
+        // Fall through to Blob anchor download on unsupported/blocked picker contexts
+      }
+    }
+
+    // 3. Universal Web / PWA / Desktop WebView Blob download fallback (delayed revoke prevents WebKit abort)
+    try {
+      const url = URL.createObjectURL(blob);
+      const downloadAnchor = document.createElement('a');
+      downloadAnchor.href = url;
+      downloadAnchor.download = filename;
+      downloadAnchor.style.display = 'none';
+      document.body.appendChild(downloadAnchor);
+      downloadAnchor.click();
+      downloadAnchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast('书架卷宗已成功导出至本地 JSON 备份文件！', 'success');
+    } catch (dlErr: unknown) {
+      showToast(`导出失败：${(dlErr as { message?: string })?.message || '请稍后重试'}`, 'error');
+    }
   };
 
   // Import Bookshelf from JSON
@@ -110,7 +230,7 @@ export const BookshelfPage: React.FC<{ onExplore: () => void }> = ({ onExplore }
         if (Array.isArray(imported)) {
           for (const item of imported) {
             if (item.bookId && item.bookTitle) {
-              await saveReadingBookmark({
+              const entry = {
                 userId: user.uid,
                 bookId: item.bookId,
                 bookTitle: item.bookTitle,
@@ -119,11 +239,21 @@ export const BookshelfPage: React.FC<{ onExplore: () => void }> = ({ onExplore }
                 lastReadChapterIndex: item.lastReadChapterIndex || 1,
                 charOffset: item.charOffset || 0,
                 readPercentage: item.readPercentage || 0,
-              });
+              };
+              if (isCloudAuthenticated) {
+                await saveReadingBookmark(entry);
+              } else {
+                upsertLocalBookshelfItem(user.uid, entry);
+              }
             }
           }
           await loadShelf();
-          showToast('书架数据已成功导入并对齐云端！', 'success');
+          showToast(
+            isCloudAuthenticated
+              ? '书架数据已成功导入并对齐云端！'
+              : '书架数据已成功导入当前设备的本地书架！',
+            'success'
+          );
         }
       } catch (err) {
         showToast('导入失败，文件格式有误', 'error');

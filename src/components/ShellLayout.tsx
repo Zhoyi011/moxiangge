@@ -139,7 +139,7 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
           backdropFilter: 'blur(12px)',
           WebkitBackdropFilter: 'blur(12px)',
         }}
-        className="hidden md:flex flex-col justify-between shrink-0 h-screen sticky top-0 border-r border-[#E2DDD0] dark:border-[#2E343B] bg-[#F8F5EC]/90 dark:bg-[#1A1E24]/90 backdrop-blur-[12px] z-40 select-none overflow-x-hidden overflow-y-auto no-scrollbar"
+        className="hidden md:flex flex-col justify-between shrink-0 h-dvh pt-safe pb-safe pl-safe sticky top-0 border-r border-[#E2DDD0] dark:border-[#2E343B] bg-[#F8F5EC]/90 dark:bg-[#1A1E24]/90 backdrop-blur-[12px] z-40 select-none overflow-x-hidden overflow-y-auto no-scrollbar"
       >
         {/* Top: Logo & Collapse Toggle */}
         <div className={`border-b border-[#E2DDD0]/60 dark:border-[#2E343B]/60 transition-all ${
@@ -530,7 +530,7 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
             backdropFilter: 'blur(12px)',
             WebkitBackdropFilter: 'blur(12px)',
           }}
-          className="sticky top-0 z-30 w-full border-b border-[#E2DDD0] dark:border-[#2E343B] bg-[#F8F5EC]/85 dark:bg-[#141619]/85 backdrop-blur-[12px] px-3 sm:px-6 h-16 flex items-center justify-between gap-2 overflow-x-hidden select-none"
+          className="sticky top-0 z-30 w-full border-b border-[#E2DDD0] dark:border-[#2E343B] bg-[#F8F5EC]/85 dark:bg-[#141619]/85 backdrop-blur-[12px] pt-[max(0.5rem,env(safe-area-inset-top,0px))] pb-2 min-h-[calc(4rem+env(safe-area-inset-top,0px))] pl-[max(0.75rem,env(safe-area-inset-left,0px))] pr-[max(0.75rem,env(safe-area-inset-right,0px))] sm:pl-[max(1.5rem,env(safe-area-inset-left,0px))] sm:pr-[max(1.5rem,env(safe-area-inset-right,0px))] flex items-center justify-between gap-2 overflow-x-hidden select-none"
         >
           {/* Left: Active view breadcrumb or Mobile Logo */}
           <div className="flex items-center space-x-2 sm:space-x-3 min-w-0 flex-1 truncate">
@@ -663,7 +663,7 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
         </header>
 
         {/* Main Content Area with Page Padding & Transitions */}
-        <main className="flex-1 w-full min-w-0 max-w-full pb-20 md:pb-10 overflow-x-hidden break-words">
+        <main className="flex-1 w-full min-w-0 max-w-full pb-[calc(5rem+env(safe-area-inset-bottom,0px))] md:pb-[calc(2.5rem+env(safe-area-inset-bottom,0px))] overflow-x-hidden break-words">
           {children}
         </main>
       </div>
@@ -677,7 +677,7 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
           backdropFilter: 'blur(12px)',
           WebkitBackdropFilter: 'blur(12px)',
         }}
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-16 pb-safe border-t border-[#E2DDD0] dark:border-[#2E343B] bg-[#F8F5EC]/90 dark:bg-[#141619]/90 backdrop-blur-[12px] flex items-center justify-around px-2 select-none shadow-lg"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 min-h-[calc(4rem+env(safe-area-inset-bottom,0px))] pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom,0px))] pl-[max(0.5rem,env(safe-area-inset-left,0px))] pr-[max(0.5rem,env(safe-area-inset-right,0px))] border-t border-[#E2DDD0] dark:border-[#2E343B] bg-[#F8F5EC]/90 dark:bg-[#141619]/90 backdrop-blur-[12px] flex items-center justify-around select-none shadow-lg"
       >
         {/* Tab 1: 书城 */}
         <motion.button

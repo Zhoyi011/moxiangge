@@ -14,6 +14,14 @@ let cachedCryptoKey: CryptoKey | null = null;
 async function getOrCreateVaultKey(): Promise<CryptoKey> {
   if (cachedCryptoKey) return cachedCryptoKey;
 
+  if (typeof crypto === 'undefined' || !crypto.subtle) {
+    throw new Error(
+      isInsecureHttpContext()
+        ? '当前处于非安全 HTTP 上下文（非 HTTPS / localhost），浏览器已禁用 Web Crypto AES-GCM 加密库；请改用 HTTPS 或打包客户端。'
+        : '当前运行环境不支持 Web Crypto AES-GCM 加密引擎。'
+    );
+  }
+
   let rawKey = localStorage.getItem(KEY_STORAGE_NAME);
   if (!rawKey) {
     const randomBytes = new Uint8Array(32);
@@ -327,9 +335,57 @@ export interface AppRuntimeEnvironment {
   isEncryptedVaultReady: boolean;
 }
 
+export function isPackagedNativeShell(): boolean {
+  if (typeof window === 'undefined') return false;
+  const win = window as unknown as {
+    Capacitor?: unknown;
+    cordova?: unknown;
+    __TAURI__?: unknown;
+    __TAURI_INTERNALS__?: unknown;
+    process?: { versions?: { electron?: string } };
+  };
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent.toLowerCase() : '';
+  const { protocol, hostname } = window.location;
+  return (
+    'Capacitor' in win ||
+    'cordova' in win ||
+    '__TAURI__' in win ||
+    '__TAURI_INTERNALS__' in win ||
+    Boolean(win.process?.versions?.electron) ||
+    ua.includes('electron') ||
+    protocol === 'capacitor:' ||
+    protocol === 'tauri:' ||
+    protocol === 'app:' ||
+    protocol === 'file:' ||
+    hostname === 'tauri.localhost' ||
+    hostname.endsWith('.tauri.localhost')
+  );
+}
+
+export function isInsecureHttpContext(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (isPackagedNativeShell()) return false;
+  if (window.isSecureContext === false) return true;
+  const { protocol, hostname } = window.location;
+  const isLocalhost =
+    hostname === 'localhost' ||
+    hostname === '127.0.0.1' ||
+    hostname === '[::1]' ||
+    hostname.endsWith('.localhost');
+  return protocol === 'http:' && !isLocalhost;
+}
+
+function resolveAppAssetUrl(assetPath: string): string {
+  if (typeof window === 'undefined') return assetPath;
+  if (window.location.protocol === 'file:' && assetPath.startsWith('/')) {
+    return new URL(assetPath.replace(/^\//, './'), window.location.href).toString();
+  }
+  return assetPath;
+}
+
 export function detectAppRuntimeEnvironment(): AppRuntimeEnvironment {
   const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
-  
+
   // PWA standalone check
   const isStandalone = typeof window !== 'undefined' && (
     window.matchMedia('(display-mode: standalone)').matches ||
@@ -337,12 +393,14 @@ export function detectAppRuntimeEnvironment(): AppRuntimeEnvironment {
   );
 
   // Native container check (Capacitor / Cordova / Electron / Tauri)
+  const win = typeof window !== 'undefined'
+    ? (window as unknown as { Capacitor?: unknown; cordova?: unknown })
+    : {};
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent.toLowerCase() : '';
-  const isCapacitor = typeof window !== 'undefined' && 'Capacitor' in window;
-  const isCordova = typeof window !== 'undefined' && 'cordova' in window;
-  const isElectron = ua.includes('electron');
-  const isTauri = typeof window !== 'undefined' && '__TAURI__' in window;
-  const isPackagedNative = isCapacitor || isCordova || isElectron || isTauri;
+  const protocol = typeof window !== 'undefined' ? window.location.protocol : '';
+  const isCapacitor = 'Capacitor' in win || protocol === 'capacitor:';
+  const isCordova = 'cordova' in win;
+  const isPackagedNative = isPackagedNativeShell();
 
   let containerType: 'web' | 'pwa' | 'apk' | 'exe' = 'web';
   if (isPackagedNative) {
@@ -361,7 +419,7 @@ export function detectAppRuntimeEnvironment(): AppRuntimeEnvironment {
     isPackagedNative,
     containerType,
     serverUrl: 'https://moxiangge.ai.studio/',
-    isEncryptedVaultReady: typeof crypto !== 'undefined' && !!crypto.subtle,
+    isEncryptedVaultReady: typeof crypto !== 'undefined' && !!crypto.subtle && !isInsecureHttpContext(),
   };
 }
 
@@ -376,8 +434,22 @@ export async function cacheEntireAppForOffline(): Promise<{
   cachedCount: number;
   message: string;
 }> {
+  if (isInsecureHttpContext()) {
+    return {
+      success: false,
+      cachedCount: 0,
+      message: '当前处于非安全 HTTP 上下文（非 HTTPS / localhost），浏览器已禁用 CacheStorage；请改用 HTTPS 或打包客户端。',
+    };
+  }
+
   if (typeof window === 'undefined' || !('caches' in window)) {
-    return { success: false, cachedCount: 0, message: '当前载具环境不支持 CacheStorage' };
+    return {
+      success: isPackagedNativeShell(),
+      cachedCount: 0,
+      message: isPackagedNativeShell()
+        ? '当前运行于本地打包客户端（APK / 桌面壳），整站核心资源已内置于安装包中，可直接脱机运行。'
+        : '当前载具环境不支持 CacheStorage',
+    };
   }
 
   try {
@@ -469,20 +541,58 @@ export function getSavedUiScale(): number {
 }
 
 // ============================================================
-// 5. Lightweight Code & Reverse-Engineering Guard
+// 5. Lightweight Code & Runtime Integrity Guard
 // ============================================================
 
+const CORE_RUNTIME_BASELINE = {
+  hasOwnProperty: Object.prototype.hasOwnProperty,
+  toString: Object.prototype.toString,
+  valueOf: Object.prototype.valueOf,
+  isPrototypeOf: Object.prototype.isPrototypeOf,
+  propertyIsEnumerable: Object.prototype.propertyIsEnumerable,
+  subtleDigest:
+    typeof crypto !== 'undefined' && crypto.subtle ? crypto.subtle.digest : null,
+};
+
+let runtimeGuardInitialized = false;
+
+export function isCoreRuntimeIntact(): boolean {
+  try {
+    if (Object.getPrototypeOf({}) !== Object.prototype) return false;
+    if (
+      Object.prototype.hasOwnProperty !== CORE_RUNTIME_BASELINE.hasOwnProperty ||
+      Object.prototype.toString !== CORE_RUNTIME_BASELINE.toString ||
+      Object.prototype.valueOf !== CORE_RUNTIME_BASELINE.valueOf ||
+      Object.prototype.isPrototypeOf !== CORE_RUNTIME_BASELINE.isPrototypeOf ||
+      Object.prototype.propertyIsEnumerable !== CORE_RUNTIME_BASELINE.propertyIsEnumerable
+    ) {
+      return false;
+    }
+    if (
+      CORE_RUNTIME_BASELINE.subtleDigest &&
+      typeof crypto !== 'undefined' &&
+      crypto.subtle &&
+      crypto.subtle.digest !== CORE_RUNTIME_BASELINE.subtleDigest
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function protectAppRuntime(): void {
-  if (typeof window === 'undefined') return;
+  if (typeof window === 'undefined' || runtimeGuardInitialized) return;
+  runtimeGuardInitialized = true;
 
   // Prevent drag-drop of code/novel assets
   window.addEventListener('dragover', (e) => e.preventDefault(), false);
   window.addEventListener('drop', (e) => e.preventDefault(), false);
 
-  // Freeze security globals to prevent prototype tampering
-  try {
-    Object.freeze(Object.prototype);
-  } catch {}
+  // NOTE: Intentionally avoid Object.freeze(Object.prototype) because freezing Object.prototype
+  // makes built-in methods non-writable in strict mode and breaks browser extensions / WebView scripts.
+  // Core prototype & WebCrypto integrity is instead verified non-destructively via isCoreRuntimeIntact().
 }
 
 // ============================================================
@@ -559,8 +669,7 @@ export async function verifyOfflineCacheIntegrity(options?: {
 }): Promise<OfflineIntegrityReport> {
   const isOffline = typeof navigator !== 'undefined' ? !navigator.onLine : false;
   const checkedAt = Date.now();
-  const prototypeIntact =
-    typeof Object.isFrozen === 'function' ? Object.isFrozen(Object.prototype) : true;
+  const prototypeIntact = isCoreRuntimeIntact();
 
   // Scan loaded DOM <script src> for unexpected external injections
   const untrustedScripts: string[] = [];
@@ -571,7 +680,12 @@ export async function verifyOfflineCacheIntegrity(options?: {
       const src = s.getAttribute('src');
       if (!src || src.startsWith('/') || src.startsWith('./') || src.startsWith('blob:')) continue;
       const isTrusted =
-        src.startsWith(pageOrigin) ||
+        (pageOrigin && pageOrigin !== 'null' && src.startsWith(pageOrigin)) ||
+        src.startsWith('capacitor://') ||
+        src.startsWith('tauri://') ||
+        src.startsWith('app://') ||
+        src.startsWith('https://tauri.localhost') ||
+        src.startsWith('http://tauri.localhost') ||
         TRUSTED_SCRIPT_ORIGINS.some((origin) => src.startsWith(origin));
       if (!isTrusted) {
         untrustedScripts.push(src);
@@ -579,8 +693,9 @@ export async function verifyOfflineCacheIntegrity(options?: {
     }
   }
 
-  // Check if Web Crypto subtle is available
-  if (typeof crypto === 'undefined' || !crypto.subtle) {
+  // Check if running inside secure context with Web Crypto subtle available
+  const insecureHttp = isInsecureHttpContext();
+  if (typeof crypto === 'undefined' || !crypto.subtle || insecureHttp) {
     return {
       status: 'incomplete',
       verified: false,
@@ -597,7 +712,9 @@ export async function verifyOfflineCacheIntegrity(options?: {
       untrustedScripts,
       prototypeIntact,
       checkedAt,
-      message: '当前环境不支持 Web Crypto SHA-256 摘要校验引擎',
+      message: insecureHttp
+        ? '当前处于非安全 HTTP 上下文（非 HTTPS / localhost），浏览器已禁用 Web Crypto 与离线完整性校验；请改用 HTTPS、localhost 或打包客户端访问。'
+        : '当前环境不支持 Web Crypto SHA-256 摘要校验引擎',
     };
   }
 
@@ -658,16 +775,30 @@ export async function verifyOfflineCacheIntegrity(options?: {
   }
 
   const [expectedSealDigest, sealVersion] = sealMeta.split(':');
+  const isBundledShell = isPackagedNativeShell();
+  const hasCachesApi = typeof window !== 'undefined' && 'caches' in window && !isBundledShell;
 
-  // Load integrity-manifest.json prioritizing CacheStorage (especially offline)
+  // Load integrity-manifest.json:
+  // - Bundled native shells (Capacitor / Tauri / Electron) always read local package assets
+  // - Online Web/PWA fetches fresh manifest (no-store) first to match fresh index.html and avoid stale SW cache skew
+  // - Offline Web/PWA falls back to CacheStorage
   let manifest: BuildIntegrityManifest | null = null;
   try {
     let manifestResp: Response | undefined;
-    if ('caches' in window) {
-      manifestResp = await caches.match('/integrity-manifest.json', { ignoreSearch: true });
+    const manifestUrl = resolveAppAssetUrl('/integrity-manifest.json');
+    if (isBundledShell || !isOffline) {
+      try {
+        manifestResp = await fetch(manifestUrl, { cache: 'no-store' });
+      } catch {
+        manifestResp = undefined;
+      }
     }
-    if (!manifestResp && !isOffline) {
-      manifestResp = await fetch('/integrity-manifest.json', { cache: 'no-store' });
+    if ((!manifestResp || !manifestResp.ok) && hasCachesApi) {
+      try {
+        manifestResp = await caches.match('/integrity-manifest.json', { ignoreSearch: true });
+      } catch {
+        manifestResp = undefined;
+      }
     }
     if (manifestResp && manifestResp.ok) {
       manifest = (await manifestResp.json()) as BuildIntegrityManifest;
@@ -707,6 +838,38 @@ export async function verifyOfflineCacheIntegrity(options?: {
     .join('|');
   const computedRootDigest = await sha256HexFromText(canonicalPayload);
 
+  // Distinguish deployment version skew (self-consistent newer/older manifest vs current tab index.html)
+  // from real tampering so rolling deployments do not trigger false alarms or wipe caches.
+  if (
+    computedRootDigest === manifest.rootDigest &&
+    sealVersion &&
+    manifest.version &&
+    manifest.version !== sealVersion
+  ) {
+    const skewReport: OfflineIntegrityReport = {
+      status: 'incomplete',
+      verified: false,
+      isOffline,
+      mode: 'production',
+      expectedRootDigest: expectedSealDigest || manifest.rootDigest,
+      computedRootDigest,
+      buildVersion: manifest.version,
+      totalAssets: sortedEntries.length,
+      verifiedAssets: 0,
+      cachedAssets: 0,
+      mismatchedAssets: [],
+      missingOfflineAssets: [],
+      untrustedScripts,
+      prototypeIntact,
+      checkedAt,
+      message: `检测到新版本资源清单 (${manifest.version}) 与当前页签 (${sealVersion}) 版本不同，请刷新页面同步最新版本。`,
+    };
+    try {
+      sessionStorage.setItem('mx_last_integrity_report', JSON.stringify(skewReport));
+    } catch {}
+    return skewReport;
+  }
+
   const mismatchedAssets: string[] = [];
   const missingOfflineAssets: string[] = [];
   let verifiedAssets = 0;
@@ -716,12 +879,16 @@ export async function verifyOfflineCacheIntegrity(options?: {
     mismatchedAssets.push('/integrity-manifest.json');
   }
 
-  // Verify each JS/CSS chunk against CacheStorage first, then live network if online
+  // Verify each JS/CSS chunk against CacheStorage first (Web/PWA), then local/network asset
   for (const [assetPath, expectedHash] of sortedEntries) {
     try {
       let cachedResp: Response | undefined;
-      if ('caches' in window) {
-        cachedResp = await caches.match(assetPath, { ignoreSearch: true });
+      if (hasCachesApi) {
+        try {
+          cachedResp = await caches.match(assetPath, { ignoreSearch: true });
+        } catch {
+          cachedResp = undefined;
+        }
       }
 
       if (cachedResp && cachedResp.ok) {
@@ -733,9 +900,10 @@ export async function verifyOfflineCacheIntegrity(options?: {
         } else {
           mismatchedAssets.push(assetPath);
         }
-      } else if (!isOffline) {
-        const netResp = await fetch(assetPath, { cache: 'force-cache' });
+      } else if (!isOffline || isBundledShell) {
+        const netResp = await fetch(resolveAppAssetUrl(assetPath), { cache: 'force-cache' });
         if (netResp.ok) {
+          if (isBundledShell) cachedAssets++;
           const buf = await netResp.arrayBuffer();
           const actualHash = await sha256HexFromBuffer(buf);
           if (actualHash === expectedHash) {
@@ -748,7 +916,7 @@ export async function verifyOfflineCacheIntegrity(options?: {
         missingOfflineAssets.push(assetPath);
       }
     } catch {
-      if (isOffline) {
+      if (isOffline && !isBundledShell) {
         missingOfflineAssets.push(assetPath);
       }
     }
@@ -771,7 +939,7 @@ export async function verifyOfflineCacheIntegrity(options?: {
   } else if (isOffline && missingOfflineAssets.length > 0) {
     status = 'incomplete';
     message = `当前处于离线模式，尚有 ${missingOfflineAssets.length} 项核心文件未完成本地缓存，建议联网后点击「一键固化整站离线资源」。`;
-  } else if (!isOffline && cachedAssets < totalAssets) {
+  } else if (!isOffline && !isBundledShell && cachedAssets < totalAssets) {
     status = 'partial';
     message = `在线资源 SHA-256 校验通过 (${verifiedAssets}/${totalAssets})，本地离线 CacheStorage 缓存 ${cachedAssets}/${totalAssets} 项。`;
   }

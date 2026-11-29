@@ -36,8 +36,13 @@ import { inspectImageSafety } from '../services/imageModeration';
 import { filterContent } from '../services/contentFilter';
 import { useLanguage } from '../context/LanguageContext';
 import { estimateIndexedDBUsage, clearAllLocalForageStores } from '../services/offlineStorage';
-import { activateDevtoolProtection } from '../services/copyrightProtection';
+import {
+  activateDevtoolProtection,
+  isDevtoolShieldSupportedInCurrentEnv,
+} from '../services/copyrightProtection';
 import { PWAInstallButton } from '../components/PWAInstallButton';
+import { copyTextWithFallback } from '../utils/clipboard';
+import { clearLocalSessionData } from '../utils/localSessionStore';
 import {
   User,
   Shield,
@@ -79,7 +84,15 @@ interface SettingsPageProps {
 }
 
 export const SettingsPage: React.FC<SettingsPageProps> = ({ initialSection = 'profile' }) => {
-  const { user, userProfile, refreshProfile, signOutUser, setIsLoginModalOpen } = useAuth();
+  const {
+    user,
+    userProfile,
+    isCloudAuthenticated,
+    refreshProfile,
+    updateLocalProfile,
+    signOutUser,
+    setIsLoginModalOpen,
+  } = useAuth();
   const { showToast, showConfirm } = useToast();
   const { isDarkMode, toggleDarkMode, readerPalette, setReaderPalette } = useTheme();
   const { currentFont, setFont, availableFonts } = useFont();
@@ -179,9 +192,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ initialSection = 'pr
     } catch {}
   };
 
-  // Load real device sessions from Firestore
+  // Load real device sessions from Firestore (only when cloud-authenticated)
   const loadDevices = async () => {
-    if (!user) return;
+    if (!user || !isCloudAuthenticated) {
+      setDevices([]);
+      return;
+    }
     setIsLoadingDevices(true);
     try {
       const list = await fetchUserDeviceSessions(user.uid);
@@ -201,7 +217,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ initialSection = 'pr
     if (user && activeSection === 'devices') {
       loadDevices();
     }
-  }, [user, activeSection]);
+  }, [user, isCloudAuthenticated, activeSection]);
 
   useEffect(() => {
     if (userProfile) {
@@ -264,12 +280,20 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ initialSection = 'pr
               setIsCheckingAvatar(false);
               return;
             }
+            setAvatarUrl(webpData);
+            if (safety.skipped && safety.notice) {
+              showToast(safety.notice, 'warning');
+            } else {
+              showToast('头像画卷已通过墨香鉴图司清雅安全查验！', 'success');
+            }
           } catch (err) {
             console.warn('NSFW filter notice:', err);
+            setAvatarUrl(webpData);
+            showToast('鉴图服务暂不可用，已暂先载入头像，请确保内容清雅合规。', 'warning');
+          } finally {
+            setIsCheckingAvatar(false);
           }
-
-          setAvatarUrl(webpData);
-          showToast('头像画卷已通过墨香鉴图司清雅安全查验！', 'success');
+        } else {
           setIsCheckingAvatar(false);
         }
       };
@@ -294,7 +318,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ initialSection = 'pr
 
     setSavingProfile(true);
     try {
-      await createOrUpdateUserProfile(user.uid, {
+      const nextPayload = {
         displayName: cleanName,
         bio: cleanBio,
         birthday,
@@ -305,10 +329,17 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ initialSection = 'pr
           anonymousComment,
           favoriteGenres: selectedGenres,
         },
-      });
-      await refreshProfile();
+      };
+
+      if (isCloudAuthenticated) {
+        await createOrUpdateUserProfile(user.uid, nextPayload);
+        await refreshProfile();
+        showToast('个人资料已成功修撰并持久同步至云端！', 'success');
+      } else {
+        updateLocalProfile(nextPayload);
+        showToast('已更新本地体验资料（登录 Google 账号后可云端同步）', 'success');
+      }
       setProfileSavedFeedback(true);
-      showToast('个人资料已成功修撰并持久同步至云端！', 'success');
       setTimeout(() => setProfileSavedFeedback(false), 2500);
     } catch (e: any) {
       console.error('Failed to update profile:', e);
@@ -332,7 +363,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ initialSection = 'pr
 
   // Execute kick-out after secondary confirmation
   const handleConfirmKickDevice = async () => {
-    if (!user || !kickTargetDevice || isKickingSingle) return;
+    if (!user || !isCloudAuthenticated || !kickTargetDevice || isKickingSingle) return;
     setIsKickingSingle(true);
     try {
       await revokeDeviceSession(user.uid, kickTargetDevice.deviceId);
@@ -349,7 +380,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ initialSection = 'pr
 
   // Execute batch kick-out after secondary confirmation
   const handleConfirmBatchKick = async () => {
-    if (!user || isKickingBatch) return;
+    if (!user || !isCloudAuthenticated || isKickingBatch) return;
     setIsKickingBatch(true);
     try {
       const count = await revokeAllOtherDevices(user.uid, currentDeviceId);
@@ -365,7 +396,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ initialSection = 'pr
 
   // Permanently delete a revoked device record
   const handleRemoveDeviceRecord = async (targetDeviceId: string) => {
-    if (!user) return;
+    if (!user || !isCloudAuthenticated) return;
     try {
       await removeDeviceSession(user.uid, targetDeviceId);
       showToast('已从历史装置列表中彻底移除该设备节点记录', 'info');
@@ -438,7 +469,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ initialSection = 'pr
       onConfirm: async () => {
         setIsDeletingAccount(true);
         try {
-          await deleteUserProfile(currentUid);
+          if (isCloudAuthenticated) {
+            await deleteUserProfile(currentUid);
+          } else {
+            clearLocalSessionData(currentUid);
+          }
           await clearOfflineVault();
           showToast('账号文籍已从墨香阁封存注销。后会有期，江湖再见！', 'info');
           await signOutUser();
@@ -1083,30 +1118,38 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ initialSection = 'pr
                   </div>
 
                   <div className="space-y-3">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-3">
                       <div>
                         <span className="text-xs font-bold block text-[#2C2C2C] dark:text-[#E2DFD8]">
                           禁用浏览器开发者审查工具 (disable-devtool)
                         </span>
                         <span className="text-[11px] text-[#6B655C] dark:text-[#9BA2AA]">
-                          防止爬虫或同行通过 F12 审查元素直接抓取小说文本正文
+                          {isDevtoolShieldSupportedInCurrentEnv().supported
+                            ? '防止爬虫或同行通过 F12 审查元素直接抓取小说文本正文'
+                            : '当前处于打包客户端或独立 WebView 环境，已自动豁免启发式窗口探测以避免误判，正版防盗录与快捷键护盾仍保持生效'}
                         </span>
                       </div>
                       <input
                         type="checkbox"
                         checked={devtoolShieldActive}
+                        disabled={!isDevtoolShieldSupportedInCurrentEnv().supported}
                         onChange={(e) => {
                           const val = e.target.checked;
                           setDevtoolShieldActive(val);
                           localStorage.setItem('moxiang_devtool_shield', String(val));
                           if (val) {
-                            activateDevtoolProtection();
-                            showToast('已激活 F12 防审查与防爬虫护盾！', 'success');
+                            const activated = activateDevtoolProtection();
+                            showToast(
+                              activated
+                                ? '已激活 F12 防审查与防爬虫护盾！'
+                                : '当前客户端环境已自动启用防误判豁免，DOM 防盗录持续生效。',
+                              activated ? 'success' : 'info'
+                            );
                           } else {
                             showToast('已关闭开发者工具拦截', 'info');
                           }
                         }}
-                        className="w-4 h-4 accent-[#9B2C2C] cursor-pointer"
+                        className="w-4 h-4 accent-[#9B2C2C] cursor-pointer disabled:opacity-50"
                       />
                     </div>
 
@@ -1688,9 +1731,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ initialSection = 'pr
                   <motion.button
                     whileHover={{ scale: 1.05 }}
                     whileTap={{ scale: 0.95 }}
-                    onClick={() => {
-                      navigator.clipboard.writeText('zhoyi.lee@gmail.com');
-                      showToast('掌印司信箱已复制至剪贴板！', 'success');
+                    onClick={async () => {
+                      const copied = await copyTextWithFallback('zhoyi.lee@gmail.com');
+                      if (copied) {
+                        showToast('掌印司信箱已复制至剪贴板！', 'success');
+                      } else {
+                        showToast('当前环境剪贴板写入受限，请手动复制：zhoyi.lee@gmail.com', 'warning');
+                      }
                     }}
                     className="px-3.5 py-1.5 rounded-lg border border-[#9B2C2C]/40 text-[#9B2C2C] dark:text-[#E05D5D] text-xs flex items-center space-x-1 cursor-pointer"
                   >

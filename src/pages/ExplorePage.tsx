@@ -21,6 +21,7 @@ import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { useLanguage } from '../context/LanguageContext';
 import { searchBooksWithFuse } from '../services/searchEngine';
+import { upsertLocalBookshelfItem } from '../utils/localSessionStore';
 import {
   Search,
   BookOpen,
@@ -45,7 +46,7 @@ import {
 
 export const ExplorePage: React.FC = () => {
   const { openReader } = useReader();
-  const { user, userProfile, setIsLoginModalOpen } = useAuth();
+  const { user, userProfile, isCloudAuthenticated, setIsLoginModalOpen } = useAuth();
   const { showToast } = useToast();
 
   const [books, setBooks] = useState<Book[]>([]);
@@ -128,7 +129,7 @@ export const ExplorePage: React.FC = () => {
 
     setAddingShelfMap(prev => ({ ...prev, [book.id]: true }));
     try {
-      await saveReadingBookmark({
+      const shelfEntry = {
         userId: user.uid,
         bookId: book.id,
         bookTitle: book.title,
@@ -137,9 +138,15 @@ export const ExplorePage: React.FC = () => {
         lastReadChapterIndex: 1,
         charOffset: 0,
         readPercentage: 0,
-      });
+      };
+      if (isCloudAuthenticated) {
+        await saveReadingBookmark(shelfEntry);
+        showToast(`已将《${book.title}》收入您的私人藏书阁！`, 'success');
+      } else {
+        upsertLocalBookshelfItem(user.uid, shelfEntry);
+        showToast(`已将《${book.title}》收入当前设备的本地藏书架（登录 Google 账号可跨端同步）`, 'success');
+      }
       setAddedShelfMap(prev => ({ ...prev, [book.id]: true }));
-      showToast(`已将《${book.title}》收入您的私人藏书阁！`, 'success');
       setTimeout(() => {
         setAddedShelfMap(prev => ({ ...prev, [book.id]: false }));
       }, 2500);
@@ -157,14 +164,23 @@ export const ExplorePage: React.FC = () => {
     setSelectedAuthor({ id: authorId, name: authorName });
     setCoopFeedback(null);
     setCoopMessage('');
-    if (user) {
+    if (user && isCloudAuthenticated) {
       const following = await checkIsFollowing(user.uid, authorId);
       setIsFollowing(following);
+    } else {
+      setIsFollowing(false);
     }
   };
 
   const handleFollowAuthor = async () => {
     if (!user || !selectedAuthor) return;
+    if (!isCloudAuthenticated) {
+      setCoopFeedback({
+        type: 'error',
+        msg: '本地体验模式暂不支持关注作者，请使用 Google 官方账号登录后使用云端社交功能。',
+      });
+      return;
+    }
     try {
       await followAuthor(user.uid, selectedAuthor.id);
       setIsFollowing(true);
@@ -177,6 +193,13 @@ export const ExplorePage: React.FC = () => {
   const handleSendCooperation = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user || !selectedAuthor) return;
+    if (!isCloudAuthenticated) {
+      setCoopFeedback({
+        type: 'error',
+        msg: '本地体验模式暂不支持飞鸽传书，请使用 Google 官方账号登录后递交合作信笺。',
+      });
+      return;
+    }
     if (!coopMessage.trim()) return;
 
     setCoopSubmitting(true);

@@ -214,6 +214,8 @@ export default defineConfig((): UserConfig => {
             'integrity-manifest.json',
           ],
           navigateFallback: '/index.html',
+          navigateFallbackDenylist: [/^\/api\//],
+          cleanupOutdatedCaches: true,
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           runtimeCaching: [
             {

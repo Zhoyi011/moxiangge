@@ -36,6 +36,7 @@ import { fetchUserNotifications } from './services/db';
 function ShellApp() {
   const {
     user,
+    isCloudAuthenticated,
     showJoyride,
     setShowJoyride,
     isProfileModalOpen,
@@ -94,9 +95,9 @@ function ShellApp() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  // Refresh unread notifications count
+  // Refresh unread notifications count (only when authenticated against Firestore)
   const refreshUnreadCount = async () => {
-    if (user) {
+    if (user && isCloudAuthenticated) {
       try {
         const notifs = await fetchUserNotifications(user.uid);
         const unread = notifs.filter(n => !n.read).length;
@@ -104,6 +105,8 @@ function ShellApp() {
       } catch (e) {
         // silent catch
       }
+    } else {
+      setUnreadNotifsCount(0);
     }
   };
 
@@ -111,7 +114,7 @@ function ShellApp() {
     refreshUnreadCount();
     const interval = setInterval(refreshUnreadCount, 15000);
     return () => clearInterval(interval);
-  }, [user]);
+  }, [user, isCloudAuthenticated]);
 
   const [showSpotlight, setShowSpotlight] = useState<boolean>(false);
 

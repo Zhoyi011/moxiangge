@@ -22,15 +22,27 @@ import {
   Search,
 } from 'lucide-react';
 import { useToast } from '../context/ToastContext';
+import { formatApiNetworkError, parseApiErrorMessage, resolveApiUrl } from '../utils/apiBase';
+import { copyTextWithFallback } from '../utils/clipboard';
+
+export { copyTextWithFallback };
 
 export interface ContextMenuPosition {
   x: number;
   y: number;
 }
 
+export interface QuickAiRequest {
+  promptType: string;
+  typeLabel: string;
+  text: string;
+  requestId: number;
+}
+
 interface AuthorEditorContextMenuProps {
   position: ContextMenuPosition | null;
   selectedText: string;
+  quickAiRequest?: QuickAiRequest | null;
   onClose: () => void;
   onApplyMarkdown: (prefix: string, suffix?: string) => void;
   onReplaceSelectedText: (newText: string) => void;
@@ -40,6 +52,7 @@ interface AuthorEditorContextMenuProps {
 export const AuthorEditorContextMenu: React.FC<AuthorEditorContextMenuProps> = ({
   position,
   selectedText,
+  quickAiRequest,
   onClose,
   onApplyMarkdown,
   onReplaceSelectedText,
@@ -47,6 +60,7 @@ export const AuthorEditorContextMenu: React.FC<AuthorEditorContextMenuProps> = (
 }) => {
   const { showToast } = useToast();
   const menuRef = useRef<HTMLDivElement>(null);
+  const lastHandledQuickIdRef = useRef<number>(0);
 
   // AI Diff Preview state
   const [isAiLoading, setIsAiLoading] = useState<boolean>(false);
@@ -57,24 +71,17 @@ export const AuthorEditorContextMenu: React.FC<AuthorEditorContextMenuProps> = (
     type: string;
   } | null>(null);
 
-  // Close when clicking outside
+  // Close when clicking or tapping outside (supports both mouse and touch screens)
   useEffect(() => {
-    const handleOutsideClick = (e: MouseEvent) => {
+    if (!position) return;
+    const handleOutsidePointer = (e: PointerEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
         onClose();
       }
     };
-    window.addEventListener('mousedown', handleOutsideClick);
-    return () => window.removeEventListener('mousedown', handleOutsideClick);
-  }, [onClose]);
-
-  if (!position) return null;
-
-  // Screen boundary detection to keep menu within viewport
-  const menuWidth = 240;
-  const menuHeight = 360;
-  const posX = Math.min(position.x, window.innerWidth - menuWidth - 16);
-  const posY = Math.min(position.y, window.innerHeight - menuHeight - 16);
+    window.addEventListener('pointerdown', handleOutsidePointer);
+    return () => window.removeEventListener('pointerdown', handleOutsidePointer);
+  }, [position, onClose]);
 
   // 1. Basic Clipboard Handlers
   const handleCopy = async () => {
@@ -82,12 +89,12 @@ export const AuthorEditorContextMenu: React.FC<AuthorEditorContextMenuProps> = (
       showToast('未选中任何文字', 'warning');
       return;
     }
-    try {
-      await navigator.clipboard.writeText(selectedText);
+    const ok = await copyTextWithFallback(selectedText);
+    if (ok) {
       showToast('已复制选中文本至剪贴板', 'success');
       onClose();
-    } catch {
-      showToast('剪贴板权限受限', 'error');
+    } else {
+      showToast('当前环境剪贴板写入受限，请使用系统长按复制或 Ctrl+C / Cmd+C', 'warning');
     }
   };
 
@@ -96,78 +103,112 @@ export const AuthorEditorContextMenu: React.FC<AuthorEditorContextMenuProps> = (
       showToast('未选中任何文字', 'warning');
       return;
     }
-    try {
-      await navigator.clipboard.writeText(selectedText);
+    const ok = await copyTextWithFallback(selectedText);
+    if (ok) {
       onReplaceSelectedText('');
       showToast('已剪切选中文本', 'success');
       onClose();
-    } catch {
-      showToast('剪贴板权限受限', 'error');
+    } else {
+      showToast('当前环境剪贴板写入受限，已保留原文本未删除', 'warning');
     }
   };
 
   const handlePaste = async () => {
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.readText) {
+      showToast('当前浏览器/WebView 安全策略不支持直接读取剪贴板，请在编辑框内长按选择「粘贴」或按 Ctrl+V / Cmd+V', 'info');
+      onClose();
+      return;
+    }
     try {
       const text = await navigator.clipboard.readText();
       if (text) {
         onReplaceSelectedText(text);
         showToast('已粘贴内容', 'success');
         onClose();
+      } else {
+        showToast('剪贴板暂无可粘贴的文字内容', 'info');
       }
     } catch {
-      showToast('请使用键盘快捷键 Ctrl+V / Cmd+V 粘贴', 'info');
+      showToast('剪贴板读取权限受限，请在编辑框内长按「粘贴」或使用 Ctrl+V / Cmd+V', 'info');
+      onClose();
     }
   };
 
   // 2. AI Polish & Assistant Call
-  const handleAiAction = async (promptType: string, typeLabel: string) => {
-    if (!selectedText.trim()) {
+  const handleAiAction = async (promptType: string, typeLabel: string, overrideText?: string) => {
+    const targetText = overrideText ?? selectedText;
+    if (!targetText.trim()) {
       showToast('请先选中一段小说正文文字，方可进行 AI 审校润色', 'warning');
       return;
     }
 
     setIsAiLoading(true);
     try {
-      const res = await fetch('/api/ai/polish', {
+      const res = await fetch(resolveApiUrl('/api/ai/polish'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          text: selectedText,
+          text: targetText,
           promptType,
         }),
       });
 
       if (!res.ok) {
-        throw new Error(`服务器状态异常 (${res.status})`);
+        const message = await parseApiErrorMessage(res, 'AI 翰林审校服务异常');
+        throw new Error(message);
       }
 
       const data = await res.json();
       setAiSuggestion({
-        original: selectedText,
-        suggested: data.suggestedText || selectedText,
+        original: targetText,
+        suggested: data.suggestedText || targetText,
         explanation: data.explanation || '修饰文笔韵味与遣词造句。',
         type: typeLabel,
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('AI polish request error:', err);
-      showToast('AI 翰林审校暂时繁忙：' + (err.message || '请稍后重试'), 'error');
+      const message = formatApiNetworkError(err, 'AI 翰林审校暂时繁忙');
+      showToast(message, 'error');
       onClose();
     } finally {
       setIsAiLoading(false);
     }
   };
 
+  // Trigger AI directly from touch/selection floating toolbar
+  useEffect(() => {
+    if (
+      quickAiRequest &&
+      quickAiRequest.requestId > 0 &&
+      quickAiRequest.requestId !== lastHandledQuickIdRef.current
+    ) {
+      lastHandledQuickIdRef.current = quickAiRequest.requestId;
+      void handleAiAction(quickAiRequest.promptType, quickAiRequest.typeLabel, quickAiRequest.text);
+    }
+  }, [quickAiRequest]);
+
+  if (!position && !isAiLoading && !aiSuggestion) return null;
+
+  // Screen boundary detection to keep menu within viewport on desktop & touch devices
+  const viewportW = typeof window !== 'undefined' ? window.innerWidth : 375;
+  const viewportH = typeof window !== 'undefined' ? window.innerHeight : 667;
+  const menuWidth = Math.min(240, Math.max(200, viewportW - 24));
+  const menuHeight = Math.min(380, Math.max(220, viewportH - 24));
+  const posX = position ? Math.max(12, Math.min(position.x, viewportW - menuWidth - 12)) : 12;
+  const posY = position ? Math.max(12, Math.min(position.y, viewportH - menuHeight - 12)) : 12;
+
   return (
     <>
       {/* Context Menu Dropdown (Google Docs / Ink Stone Style) */}
+      {position && (
       <motion.div
         ref={menuRef}
         initial={{ opacity: 0, scale: 0.95 }}
         animate={{ opacity: 1, scale: 1 }}
         exit={{ opacity: 0, scale: 0.95 }}
         transition={{ duration: 0.12 }}
-        className="fixed z-50 w-60 rounded-xl bg-[#F8F5EC] dark:bg-[#1C2025] border-2 border-[#D4AF37]/50 shadow-2xl text-[#1D2126] dark:text-[#E2E8F0] font-serif text-xs py-1.5 select-none divide-y divide-black/5 dark:divide-white/5"
-        style={{ left: Math.max(10, posX), top: Math.max(10, posY) }}
+        className="fixed z-50 w-60 max-w-[calc(100vw-24px)] max-h-[calc(100dvh-24px)] overflow-y-auto rounded-xl bg-[#F8F5EC] dark:bg-[#1C2025] border-2 border-[#D4AF37]/50 shadow-2xl text-[#1D2126] dark:text-[#E2E8F0] font-serif text-xs py-1.5 select-none divide-y divide-black/5 dark:divide-white/5"
+        style={{ left: posX, top: posY }}
       >
         {/* Menu Header with Stamp */}
         <div className="px-3 py-1.5 flex items-center justify-between text-[11px] opacity-75 font-bold text-[#9B2C2C] dark:text-[#E05D5D]">
@@ -373,6 +414,7 @@ export const AuthorEditorContextMenu: React.FC<AuthorEditorContextMenuProps> = (
           </button>
         </div>
       </motion.div>
+      )}
 
       {/* AI Processing Floating Spinner Toast */}
       {isAiLoading && (
@@ -467,9 +509,13 @@ export const AuthorEditorContextMenu: React.FC<AuthorEditorContextMenuProps> = (
                 <div className="flex items-center justify-end space-x-2 pt-2 border-t border-[#D4AF37]/30">
                   <button
                     type="button"
-                    onClick={() => {
-                      navigator.clipboard.writeText(aiSuggestion.suggested);
-                      showToast('已复制 AI 建议文本至剪贴板', 'success');
+                    onClick={async () => {
+                      const ok = await copyTextWithFallback(aiSuggestion.suggested);
+                      if (ok) {
+                        showToast('已复制 AI 建议文本至剪贴板', 'success');
+                      } else {
+                        showToast('当前环境剪贴板写入受限，请手动选中上方文本复制', 'warning');
+                      }
                     }}
                     className="px-3.5 py-2 rounded-xl border border-stone-300 dark:border-stone-700 text-xs hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
                   >

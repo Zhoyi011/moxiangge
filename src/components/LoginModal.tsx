@@ -22,11 +22,17 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose }) => {
   const handleGoogleLogin = async () => {
     setLoading(true);
     try {
-      await signInWithGoogle();
-      showToast('文墨相通，已成功登录墨香阁！', 'success');
-      onClose();
+      const outcome = await signInWithGoogle();
+      if (outcome === 'signed_in') {
+        showToast('文墨相通，已成功登录墨香阁！', 'success');
+        onClose();
+      } else if (outcome === 'redirecting') {
+        showToast('正在前往 Google 官方授权页，完成后将自动返回墨香阁。', 'info');
+      } else {
+        showToast('已取消本次 Google 登录。', 'info');
+      }
     } catch (e: any) {
-      showToast('Google 弹窗可能被浏览器或预览框架拦截，您亦可选用下方「雅客快捷入阁」', 'info');
+      showToast(e?.message || 'Google 登录未完成，您亦可选用下方「雅客快捷入阁」', 'error');
     } finally {
       setLoading(false);
     }
@@ -36,10 +42,10 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose }) => {
     setLoading(true);
     try {
       await signInGuest();
-      showToast('欢迎入阁！已为您备好文人名籍与 10 颗灵石初始礼金。', 'success');
+      showToast('已进入本地雅客体验（赠 10 颗本地灵石）；登录 Google 账号可开启云端同步与社交。', 'success');
       onClose();
     } catch (e: any) {
-      showToast('快捷登录失败：' + e.message, 'error');
+      showToast('本地入阁失败：' + e.message, 'error');
     } finally {
       setLoading(false);
     }
@@ -49,10 +55,10 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose }) => {
     setLoading(true);
     try {
       await signInAdminDemo();
-      showToast('最高掌印司巡查令已验明，全站作者审核与举报巡检权限已激活！', 'success');
+      showToast('已开启本地掌印司界面预览；真实管理写入操作仍需管理员 Google 官方鉴权。', 'info');
       onClose();
     } catch (e: any) {
-      showToast('掌印司登录失败：' + e.message, 'error');
+      showToast('本地预览启动失败：' + e.message, 'error');
     } finally {
       setLoading(false);
     }
@@ -100,7 +106,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose }) => {
                 墨香阁 · 雅客登阁
               </h2>
               <p className="text-xs text-[#6B655C] dark:text-[#9BA2AA] mt-1 font-serif">
-                登录后即可点卯领钻、加入藏书阁、开启本章说互动与著书创作
+                Google 登录享全端云同步与社区互动，或先本地免鉴权试读
               </p>
             </div>
 
@@ -121,12 +127,12 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose }) => {
                 ) : (
                   <>
                     <Chrome className="w-4 h-4 text-[#9B2C2C]" />
-                    <span className="font-bold">Google 账号登录 (官方鉴权)</span>
+                    <span className="font-bold">Google 账号登录 (云端鉴权)</span>
                   </>
                 )}
               </motion.button>
 
-              {/* Option 2: Guest Quick Entry */}
+              {/* Option 2: Local Guest Quick Entry */}
               <motion.button
                 whileHover={loading ? {} : { scale: 1.02 }}
                 whileTap={loading ? {} : { scale: 0.98 }}
@@ -142,12 +148,12 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose }) => {
                 ) : (
                   <>
                     <Sparkles className="w-4 h-4 text-[#D4AF37]" />
-                    <span className="font-bold">雅客免弹窗快捷入阁 (赠10灵石)</span>
+                    <span className="font-bold">雅客本地体验入阁 (离线存储)</span>
                   </>
                 )}
               </motion.button>
 
-              {/* Option 3: Admin Privilege Quick Entry */}
+              {/* Option 3: Local Admin UI Preview */}
               <motion.button
                 whileHover={loading ? {} : { scale: 1.02 }}
                 whileTap={loading ? {} : { scale: 0.98 }}
@@ -158,19 +164,19 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose }) => {
                 {loading ? (
                   <>
                     <Loader2 className="w-3.5 h-3.5 animate-spin text-[#D4AF37]" />
-                    <span>掌印验明中，请稍候...</span>
+                    <span>加载界面预览中，请稍候...</span>
                   </>
                 ) : (
                   <>
                     <ShieldAlert className="w-3.5 h-3.5" />
-                    <span>掌印司特权巡查登录 (zhoyilee@gmail.com)</span>
+                    <span>掌印司界面预览 (本地只读演示)</span>
                   </>
                 )}
               </motion.button>
             </div>
 
             <div className="mt-4 pt-3 border-t border-[#E2DDD0] dark:border-[#2E343B] text-center text-[10px] text-[#6B655C] dark:text-[#9BA2AA] font-serif leading-relaxed">
-              ✦ 提示：全功能均连接真实 Firestore 数据库与事务账本，数据实时持久化。
+              ✦ 提示：受保护的云端写入、打赏与多设备同步需经过 Google 官方鉴权校验；本地体验数据仅保存在当前设备。
             </div>
           </motion.div>
         </div>

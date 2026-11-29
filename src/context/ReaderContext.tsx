@@ -7,9 +7,59 @@ import React, { createContext, useContext, useEffect, useState, useRef } from 'r
 import { Book, Chapter } from '../services/db';
 import { useAuth } from './AuthContext';
 import { useSync } from './SyncContext';
+import { useToast } from './ToastContext';
 import { saveLocalProgress, getLocalProgress } from '../services/offlineStorage';
 
 export type AmbianceType = 'guqin' | 'rain' | 'bamboo' | 'temple' | 'custom';
+
+export function validateCustomAudioUrl(rawUrl: string): {
+  valid: boolean;
+  normalizedUrl: string;
+  warning?: string;
+  error?: string;
+} {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    return { valid: false, normalizedUrl: '', error: '请先输入音频直链地址（支持 https:// MP3 / OGG / AAC）。' };
+  }
+
+  if (trimmed.startsWith('data:audio/') || trimmed.startsWith('blob:')) {
+    return { valid: true, normalizedUrl: trimmed };
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return {
+        valid: false,
+        normalizedUrl: '',
+        error: '仅支持 https://、http://、blob: 或 data:audio/ 音频源链接。',
+      };
+    }
+
+    const isHttpsPage = typeof window !== 'undefined' && window.location.protocol === 'https:';
+    const isLocalHost =
+      parsed.hostname === 'localhost' ||
+      parsed.hostname === '127.0.0.1' ||
+      parsed.hostname === '[::1]';
+
+    if (isHttpsPage && parsed.protocol === 'http:' && !isLocalHost) {
+      return {
+        valid: true,
+        normalizedUrl: parsed.toString(),
+        warning: '当前站点为 HTTPS 安全上下文，纯 HTTP 音频外链可能会被浏览器或客户端拦截，若失败将自动切回内置声景。',
+      };
+    }
+
+    return { valid: true, normalizedUrl: parsed.toString() };
+  } catch {
+    return {
+      valid: false,
+      normalizedUrl: '',
+      error: '音频外链格式无效，请输入完整的 https:// 音频直链地址。',
+    };
+  }
+}
 
 interface ReaderContextType {
   activeBook: Book | null;
@@ -41,6 +91,9 @@ interface ReaderContextType {
   setAmbianceType: (type: AmbianceType) => void;
   customAudioUrl: string;
   setCustomAudioUrl: (url: string) => void;
+  loadAndPlayCustomAudio: (url: string) => Promise<boolean>;
+  ambianceNotice: string | null;
+  isAmbianceFallback: boolean;
   // Idle auto-flip
   isAutoFlip: boolean;
   setIsAutoFlip: (val: boolean) => void;
@@ -56,6 +109,7 @@ const ReaderContext = createContext<ReaderContextType | undefined>(undefined);
 export const ReaderProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user } = useAuth();
   const { syncReadingProgress, restoreReadingProgress } = useSync();
+  const { showToast } = useToast();
   const [activeBook, setActiveBook] = useState<Book | null>(null);
   const [activeChapter, setActiveChapter] = useState<Chapter | null>(null);
   const [charOffset, setCharOffsetState] = useState<number>(0);
@@ -197,6 +251,54 @@ export const ReaderProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   });
 
   const customAudioRef = useRef<HTMLAudioElement | null>(null);
+  const customAudioCleanupRef = useRef<(() => void) | null>(null);
+  const ambianceTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const ambianceAttemptRef = useRef<number>(0);
+
+  const [ambianceNotice, setAmbianceNotice] = useState<string | null>(null);
+  const [isAmbianceFallback, setIsAmbianceFallback] = useState<boolean>(false);
+
+  const cleanupCustomAudio = () => {
+    if (customAudioCleanupRef.current) {
+      try {
+        customAudioCleanupRef.current();
+      } catch {}
+      customAudioCleanupRef.current = null;
+    }
+    if (customAudioRef.current) {
+      try {
+        customAudioRef.current.pause();
+        customAudioRef.current.removeAttribute('src');
+        customAudioRef.current.load();
+      } catch {}
+      customAudioRef.current = null;
+    }
+  };
+
+  const cleanupSynthNodes = () => {
+    if (ambianceTimerRef.current) {
+      clearInterval(ambianceTimerRef.current);
+      ambianceTimerRef.current = null;
+    }
+    if (ambianceNodesRef.current) {
+      const nodes = ambianceNodesRef.current;
+      ambianceNodesRef.current = null;
+      try {
+        nodes.gain.gain.linearRampToValueAtTime(
+          0.0001,
+          (audioCtxRef.current?.currentTime || 0) + 0.35
+        );
+      } catch {}
+      setTimeout(() => {
+        nodes.oscs.forEach((o) => {
+          try {
+            o.stop();
+            o.disconnect();
+          } catch {}
+        });
+      }, 450);
+    }
+  };
 
   const togglePiP = () => {
     setIsPiP((prev) => !prev);
@@ -205,16 +307,21 @@ export const ReaderProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const setAmbianceType = (t: AmbianceType) => {
     setAmbianceTypeState(t);
     localStorage.setItem('moxiang_ambiance_type', t);
+    setAmbianceNotice(null);
+    setIsAmbianceFallback(false);
     if (isAmbiancePlaying) {
-      // Restart with new soundscape
       stopAmbiance();
-      setTimeout(() => startAmbiance(t), 200);
+      setTimeout(() => {
+        void startAmbiance(t);
+      }, 120);
     }
   };
 
   const setCustomAudioUrl = (url: string) => {
-    setCustomAudioUrlState(url);
-    localStorage.setItem('moxiang_custom_audio', url);
+    const trimmed = url.trim();
+    cleanupCustomAudio();
+    setCustomAudioUrlState(trimmed);
+    localStorage.setItem('moxiang_custom_audio', trimmed);
   };
 
   const setAutoFlipSeconds = (sec: number) => {
@@ -222,37 +329,12 @@ export const ReaderProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     localStorage.setItem('moxiang_autoflip_sec', String(sec));
   };
 
-  const ambianceTimerRef = useRef<any>(null);
-
   const stopAmbiance = () => {
-    if (ambianceTimerRef.current) {
-      clearInterval(ambianceTimerRef.current);
-      ambianceTimerRef.current = null;
-    }
-    if (customAudioRef.current) {
-      try {
-        customAudioRef.current.pause();
-      } catch {}
-      customAudioRef.current = null;
-    }
-    if (ambianceNodesRef.current) {
-      try {
-        ambianceNodesRef.current.gain.gain.linearRampToValueAtTime(
-          0.0001,
-          (audioCtxRef.current?.currentTime || 0) + 0.4
-        );
-      } catch {}
-      setTimeout(() => {
-        ambianceNodesRef.current?.oscs.forEach((o) => {
-          try {
-            o.stop();
-            o.disconnect();
-          } catch {}
-        });
-        ambianceNodesRef.current = null;
-      }, 500);
-    }
+    ambianceAttemptRef.current += 1;
+    cleanupCustomAudio();
+    cleanupSynthNodes();
     setIsAmbiancePlaying(false);
+    setIsAmbianceFallback(false);
   };
 
   const playPentatonicPluck = (
@@ -304,24 +386,44 @@ export const ReaderProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     } catch {}
   };
 
-  const startAmbiance = (sound: AmbianceType = ambianceType) => {
+  const startSynthAmbiance = async (
+    sound: Exclude<AmbianceType, 'custom'>,
+    attemptId: number,
+    options?: { fallbackReason?: string }
+  ): Promise<boolean> => {
     try {
-      if (sound === 'custom' && customAudioUrl) {
-        if (!customAudioRef.current) {
-          customAudioRef.current = new Audio(customAudioUrl);
-          customAudioRef.current.loop = true;
-        }
-        customAudioRef.current.play().catch((e) => console.warn('Custom audio playback blocked:', e));
-        setIsAmbiancePlaying(true);
-        return;
+      const AudioContextClass =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+
+      if (!AudioContextClass) {
+        const msg = '当前运行环境不支持内置 Web Audio 声景合成，不影响正常阅读。';
+        setAmbianceNotice(msg);
+        setIsAmbiancePlaying(false);
+        showToast(msg, 'warning');
+        return false;
       }
 
-      const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
       const ctx = audioCtxRef.current || new AudioContextClass();
       audioCtxRef.current = ctx;
+
       if (ctx.state === 'suspended') {
-        ctx.resume();
+        await ctx.resume();
       }
+
+      if (attemptId !== ambianceAttemptRef.current) {
+        return false;
+      }
+
+      if (ctx.state !== 'running') {
+        const msg = '音频播放被系统策略拦截，请轻触伴读按钮唤醒声音。';
+        setAmbianceNotice(msg);
+        setIsAmbiancePlaying(false);
+        showToast(msg, 'info');
+        return false;
+      }
+
+      cleanupSynthNodes();
 
       // Master output node
       const masterGain = ctx.createGain();
@@ -353,30 +455,209 @@ export const ReaderProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           playPentatonicPluck(ctx, masterGain, freq, 2.8, 0.025);
           noteIndex = (noteIndex + 1) % bambooFlute.length;
         } else if (sound === 'rain') {
-          // Delicate water droplet ping (zero white noise)
           const freq = waterDrops[Math.floor(Math.random() * waterDrops.length)];
           playPentatonicPluck(ctx, masterGain, freq, 0.8, 0.018);
         }
       };
 
-      // Play initial soft tone
       playNextTone();
 
-      // Schedule subsequent tranquil tones every 3-5 seconds (never harsh continuous buzzing!)
       const intervalMs = sound === 'rain' ? 1800 : sound === 'temple' ? 6000 : 4200;
       ambianceTimerRef.current = setInterval(playNextTone, intervalMs);
 
+      if (options?.fallbackReason) {
+        setIsAmbianceFallback(true);
+        setAmbianceNotice(options.fallbackReason);
+      } else {
+        setIsAmbianceFallback(false);
+        setAmbianceNotice(null);
+      }
+
       setIsAmbiancePlaying(true);
-    } catch (err) {
-      console.warn('Audio synthesis not permitted without interaction:', err);
+      return true;
+    } catch (err: unknown) {
+      const errName = (err as { name?: string })?.name;
+      const msg =
+        errName === 'NotAllowedError'
+          ? '浏览器拦截了自动伴读音频，请再次轻触伴读按钮启动。'
+          : '音频声景初始化受限，已静默降级为纯阅读模式，不影响阅读。';
+      setAmbianceNotice(msg);
+      setIsAmbiancePlaying(false);
+      showToast(msg, 'warning');
+      return false;
     }
+  };
+
+  const startCustomAudio = async (
+    rawUrl: string,
+    attemptId: number
+  ): Promise<boolean> => {
+    const validation = validateCustomAudioUrl(rawUrl);
+    if (!validation.valid) {
+      const msg = validation.error || '外链音频无效，已回退为本地「古琴悠扬」离线声景。';
+      setAmbianceNotice(msg);
+      showToast(msg, 'warning');
+      return startSynthAmbiance('guqin', attemptId, { fallbackReason: msg });
+    }
+
+    const isRemote =
+      validation.normalizedUrl.startsWith('http://') ||
+      validation.normalizedUrl.startsWith('https://');
+    if (isRemote && typeof navigator !== 'undefined' && navigator.onLine === false) {
+      const msg = '当前处于离线网络状态，无法播放外链音频流，已自动降级为本地「古琴悠扬」离线声景。';
+      showToast(msg, 'warning');
+      return startSynthAmbiance('guqin', attemptId, { fallbackReason: msg });
+    }
+
+    cleanupCustomAudio();
+    cleanupSynthNodes();
+
+    const audio = new Audio();
+    audio.loop = true;
+    audio.preload = 'auto';
+    audio.src = validation.normalizedUrl;
+    customAudioRef.current = audio;
+
+    let settled = false;
+    let loadTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const detachListeners = () => {
+      if (loadTimer) {
+        clearTimeout(loadTimer);
+        loadTimer = null;
+      }
+      audio.removeEventListener('error', handleRuntimeError);
+      audio.removeEventListener('playing', handlePlaying);
+    };
+
+    const degradeToLocalSynth = (reason: string) => {
+      if (attemptId !== ambianceAttemptRef.current) return;
+      cleanupCustomAudio();
+      showToast(reason, 'warning');
+      void startSynthAmbiance('guqin', attemptId, { fallbackReason: reason });
+    };
+
+    const handlePlaying = () => {
+      if (attemptId !== ambianceAttemptRef.current || settled) return;
+      settled = true;
+      if (loadTimer) {
+        clearTimeout(loadTimer);
+        loadTimer = null;
+      }
+      setIsAmbianceFallback(false);
+      setAmbianceNotice(validation.warning || null);
+      setIsAmbiancePlaying(true);
+    };
+
+    const handleRuntimeError = () => {
+      if (attemptId !== ambianceAttemptRef.current) return;
+      const reason =
+        validation.warning ||
+        '外链伴读音频加载失败（网络受限、跨域拦截或格式不受支持），已自动切换为本地「古琴悠扬」离线声景。';
+      if (!settled) {
+        settled = true;
+        degradeToLocalSynth(reason);
+      } else {
+        degradeToLocalSynth('外链伴读音频流意外中断，已自动切回本地「古琴悠扬」离线声景。');
+      }
+    };
+
+    audio.addEventListener('playing', handlePlaying);
+    audio.addEventListener('error', handleRuntimeError);
+    customAudioCleanupRef.current = detachListeners;
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        loadTimer = setTimeout(() => {
+          reject(new Error('AUDIO_LOAD_TIMEOUT'));
+        }, 10000);
+
+        audio
+          .play()
+          .then(() => {
+            if (loadTimer) {
+              clearTimeout(loadTimer);
+              loadTimer = null;
+            }
+            resolve();
+          })
+          .catch((playErr) => {
+            if (loadTimer) {
+              clearTimeout(loadTimer);
+              loadTimer = null;
+            }
+            reject(playErr);
+          });
+      });
+
+      if (attemptId !== ambianceAttemptRef.current || customAudioRef.current !== audio) {
+        return false;
+      }
+
+      settled = true;
+      setIsAmbianceFallback(false);
+      setAmbianceNotice(validation.warning || null);
+      setIsAmbiancePlaying(true);
+      if (validation.warning) {
+        showToast(validation.warning, 'info');
+      }
+      return true;
+    } catch (err: unknown) {
+      if (attemptId !== ambianceAttemptRef.current) {
+        return false;
+      }
+      const errObj = err as { name?: string; message?: string };
+      cleanupCustomAudio();
+
+      if (errObj?.name === 'NotAllowedError') {
+        const msg = '当前设备禁止自动播放外链音频，请再次点击「开启伴读」触发。';
+        setAmbianceNotice(msg);
+        setIsAmbiancePlaying(false);
+        showToast(msg, 'warning');
+        return false;
+      }
+
+      const fallbackMsg =
+        errObj?.message === 'AUDIO_LOAD_TIMEOUT'
+          ? '外链音频加载超时（10秒无响应），已自动降级为本地「古琴悠扬」离线声景。'
+          : validation.warning ||
+            '外链伴读音频无法播放（网络受限或资源无效），已自动降级为本地「古琴悠扬」离线声景。';
+      settled = true;
+      showToast(fallbackMsg, 'warning');
+      return startSynthAmbiance('guqin', attemptId, { fallbackReason: fallbackMsg });
+    }
+  };
+
+  const startAmbiance = async (sound: AmbianceType = ambianceType): Promise<boolean> => {
+    const attemptId = ++ambianceAttemptRef.current;
+    if (sound === 'custom') {
+      return startCustomAudio(customAudioUrl, attemptId);
+    }
+    cleanupCustomAudio();
+    return startSynthAmbiance(sound, attemptId);
+  };
+
+  const loadAndPlayCustomAudio = async (rawUrl: string): Promise<boolean> => {
+    const validation = validateCustomAudioUrl(rawUrl);
+    if (!validation.valid) {
+      const msg = validation.error || '请输入合法的音频直链。';
+      setAmbianceNotice(msg);
+      showToast(msg, 'warning');
+      return false;
+    }
+
+    setCustomAudioUrl(validation.normalizedUrl);
+    setAmbianceTypeState('custom');
+    localStorage.setItem('moxiang_ambiance_type', 'custom');
+    const attemptId = ++ambianceAttemptRef.current;
+    return startCustomAudio(validation.normalizedUrl, attemptId);
   };
 
   const toggleAmbiance = () => {
     if (isAmbiancePlaying) {
       stopAmbiance();
     } else {
-      startAmbiance();
+      void startAmbiance();
     }
   };
 
@@ -415,6 +696,9 @@ export const ReaderProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setAmbianceType,
         customAudioUrl,
         setCustomAudioUrl,
+        loadAndPlayCustomAudio,
+        ambianceNotice,
+        isAmbianceFallback,
         isAutoFlip,
         setIsAutoFlip,
         autoFlipSeconds,

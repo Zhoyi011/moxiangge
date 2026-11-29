@@ -31,7 +31,7 @@ export const ParagraphCommentDrawer: React.FC<ParagraphCommentDrawerProps> = ({
   paragraphIndex,
   paragraphSnippet,
 }) => {
-  const { user, userProfile, setIsLoginModalOpen } = useAuth();
+  const { user, userProfile, isCloudAuthenticated, setIsLoginModalOpen } = useAuth();
   const { showToast } = useToast();
   const [comments, setComments] = useState<CommentItem[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
@@ -74,6 +74,11 @@ export const ParagraphCommentDrawer: React.FC<ParagraphCommentDrawerProps> = ({
       setIsLoginModalOpen(true);
       return;
     }
+    if (!isCloudAuthenticated) {
+      showToast('本地体验模式暂不支持发表本章说，请使用 Google 官方账号登录后点评。', 'info');
+      setIsLoginModalOpen(true);
+      return;
+    }
     if (!newContent.trim()) return;
 
     // Apply mint-filter & bad-words content moderation
@@ -106,6 +111,11 @@ export const ParagraphCommentDrawer: React.FC<ParagraphCommentDrawerProps> = ({
   };
 
   const handleLike = async (comment: CommentItem) => {
+    if (!isCloudAuthenticated) {
+      showToast('点赞本章说需先使用 Google 官方账号登录。', 'info');
+      setIsLoginModalOpen(true);
+      return;
+    }
     const isLiked = likedMap[comment.id];
     setLikedMap((prev) => ({ ...prev, [comment.id]: !isLiked }));
     setComments((prev) =>

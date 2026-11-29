@@ -26,7 +26,7 @@ export const NotificationDrawer: React.FC<NotificationDrawerProps> = ({
   onClose,
   onRefreshCount,
 }) => {
-  const { user } = useAuth();
+  const { user, isCloudAuthenticated } = useAuth();
   const [activeTab, setActiveTab] = useState<'notifications' | 'announcements'>('notifications');
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
@@ -45,9 +45,11 @@ export const NotificationDrawer: React.FC<NotificationDrawerProps> = ({
     try {
       const annos = await fetchAnnouncements();
       setAnnouncements(annos);
-      if (user) {
+      if (user && isCloudAuthenticated) {
         const list = await fetchUserNotifications(user.uid);
         setNotifications(list);
+      } else {
+        setNotifications([]);
       }
     } catch (e) {
       console.error('Failed to load notifications or announcements:', e);
@@ -60,7 +62,7 @@ export const NotificationDrawer: React.FC<NotificationDrawerProps> = ({
     if (isOpen) {
       loadData();
     }
-  }, [isOpen, user]);
+  }, [isOpen, user, isCloudAuthenticated]);
 
   const getCategoryBadge = (category?: string) => {
     switch (category) {

@@ -18,7 +18,7 @@ interface RewardModalProps {
 }
 
 export const RewardModal: React.FC<RewardModalProps> = ({ book, isOpen, onClose, onSuccess }) => {
-  const { user, userProfile, refreshProfile } = useAuth();
+  const { user, userProfile, isCloudAuthenticated, refreshProfile } = useAuth();
   const [selectedAmount, setSelectedAmount] = useState<number>(2);
   const [customAmount, setCustomAmount] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(false);
@@ -32,6 +32,10 @@ export const RewardModal: React.FC<RewardModalProps> = ({ book, isOpen, onClose,
   const handleReward = async () => {
     if (!user) {
       setErrorMsg('请先登录墨香阁');
+      return;
+    }
+    if (!isCloudAuthenticated) {
+      setErrorMsg('本地体验模式不可发起云端灵石打赏，请先使用 Google 官方账号登录后操作。');
       return;
     }
     if (isSelfAuthor) {

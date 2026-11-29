@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>墨香阁</title>
+    <meta name="description" content="生产级跨平台古风网文与创作平台，内置字趣墨香体全局字体引擎、动态断页阅读器、离线加密与文人雅集。" />
+    <meta name="theme-color" content="#9B2C2C" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="墨香阁" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <meta property="og:title" content="墨香阁" />
+    <meta property="og:description" content="生产级跨平台古风网文与创作平台，内置字趣墨香体全局字体引擎、动态断页阅读器、离线加密与文人雅集。" />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+
+    <!-- Classical Chinese Calligraphy Web Fonts (Non-blocking with graceful offline/Linux fallback) -->
+    <link
+      rel="stylesheet"
+      href="https://cdn.jsdelivr.net/npm/lxgw-wenkai-screen-webfont@1.1.0/style.css"
+      media="print"
+      onload="this.media='all'"
+      onerror="document.documentElement.dataset.fontFallback='local'"
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link
+      href="https://fonts.googleapis.com/css2?family=Ma+Shan+Zheng&family=Noto+Serif+SC:wght@300;400;500;600;700;900&family=Zhi+Mang+Xing&family=Long+Cang&display=swap"
+      rel="stylesheet"
+      media="print"
+      onload="this.media='all'"
+      onerror="document.documentElement.dataset.fontFallback='local'"
+    />
+    <noscript>
+      <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/lxgw-wenkai-screen-webfont@1.1.0/style.css" />
+      <link href="https://fonts.googleapis.com/css2?family=Ma+Shan+Zheng&family=Noto+Serif+SC:wght@300;400;500;600;700;900&family=Zhi+Mang+Xing&family=Long+Cang&display=swap" rel="stylesheet" />
+    </noscript>
+
+    <!-- FOUC Prevention & Initial Font/Theme Injection -->
+    <script>
+      (function() {
+        try {
+          var savedFont = localStorage.getItem('moxiang_font_family');
+          var defaultStack = "'ZiQu MoXiang', 'LXGW WenKai Screen', 'LXGW WenKai', 'Kaiti SC', 'STKaiti', 'KaiTi', '楷体', 'AR PL UKai CN', 'AR PL KaitiM GB', 'FandolKai', 'Noto Serif CJK SC', 'Source Han Serif SC', 'Source Han Serif CN', 'Noto Serif SC', 'FangSong', 'Songti SC', 'SimSun', 'WenQuanYi Zen Hei', 'Noto Sans CJK SC', serif";
+          var fontVal = savedFont || defaultStack;
+          document.documentElement.style.setProperty('--moxiang-font-family', fontVal);
+
+          if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            document.documentElement.dataset.fontFallback = 'local';
+          }
+
+          var savedTheme = localStorage.getItem('moxiang_theme');
+          if (savedTheme === 'dark' || (!savedTheme && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
+            document.documentElement.classList.add('dark');
+          } else {
+            document.documentElement.classList.remove('dark');
+          }
+        } catch (e) {
+          console.warn('Initial config hydration error:', e);
+        }
+      })();
+    </script>
+    <script type="module" crossorigin src="/assets/index-DApnAzQX.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-CkeDXQLH.css">
+  <link rel="manifest" href="/manifest.webmanifest">  <meta name="mx-integrity-seal" content="5adbf8b9a422a8cd88c37d6d2159c689b12616935c5ea9e19dcd62b768e82c45:mx-mx1lz5tb-4599b9" />
+  </head>
+  <body class="bg-[#F8F5EC] text-[#2C2C2C] dark:bg-[#141619] dark:text-[#E2DFD8] antialiased selection:bg-[#9B2C2C]/20 selection:text-[#822020] min-h-svh">
+    <div id="root"></div>
+  </body>
+</html>
+

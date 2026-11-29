@@ -1,0 +1,15 @@
+{
+  "version": "mx-mx1lz5tb-4599b9",
+  "builtAt": "2026-11-29T09:00:09.309Z",
+  "algorithm": "SHA-256",
+  "assetCount": 6,
+  "assets": {
+    "/assets/index-CkeDXQLH.css": "d7315603a374d320430df6c9cc820d77689b201a0bdc7c99c402ddb14373ac60",
+    "/assets/index-DApnAzQX.js": "dde07861327f7eeada1a5c24bbbd8688e8c0a1f9b7dcaf431514cb7f24305861",
+    "/assets/web-CFyKVRia.js": "0bca0492bbe06414ebace78e5900229b6cc70ff9a793f0c0beecbacc415abf0a",
+    "/assets/web-CIxe5_Jh.js": "085ed103fb98efa9aae99af4fef8a61f2eb0782ec30614fed7d587f232568460",
+    "/assets/web-D6cavfXQ.js": "708187e222a4838bc88a2b2fd30769c89add7f77598c843c04fe20f0098154b3",
+    "/assets/workbox-window.prod.es5-C-0NcD1K.js": "f90918542a4a80ca5b665b74a68c7d820a35db54362673e1ccf2984a9d7500ca"
+  },
+  "rootDigest": "5adbf8b9a422a8cd88c37d6d2159c689b12616935c5ea9e19dcd62b768e82c45"
+}

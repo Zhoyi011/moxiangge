@@ -7,6 +7,7 @@ import React, { useState, useEffect } from 'react';
 import { useAuth, isOwnerEmail } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { useReader } from '../context/ReaderContext';
+import { formatApiNetworkError, parseApiErrorMessage, resolveApiUrl } from '../utils/apiBase';
 import {
   UserProfile,
   Book,
@@ -62,7 +63,7 @@ import {
 } from 'lucide-react';
 
 export const AdminPanelPage: React.FC = () => {
-  const { user, userProfile, isAdmin } = useAuth();
+  const { user, userProfile, isAdmin, isCloudAuthenticated } = useAuth();
   const { showToast, showConfirm } = useToast();
   const { openReader } = useReader();
 
@@ -113,20 +114,35 @@ export const AdminPanelPage: React.FC = () => {
   const loadAllAdminData = async () => {
     setLoading(true);
     try {
-      const [u, b, apps, reps, annos, evts] = await Promise.all([
-        fetchAllUsers(),
-        fetchBooks(),
-        fetchAuthorApplications(),
-        fetchReports(),
-        fetchAnnouncements(),
-        fetchPlatformEvents(),
-      ]);
-      setUsersList(u);
-      setBooksList(b);
-      setApplications(apps);
-      setReports(reps);
-      setAnnouncements(annos);
-      setEvents(evts);
+      if (isCloudAuthenticated) {
+        const [u, b, apps, reps, annos, evts] = await Promise.all([
+          fetchAllUsers(),
+          fetchBooks(),
+          fetchAuthorApplications(),
+          fetchReports(),
+          fetchAnnouncements(),
+          fetchPlatformEvents(),
+        ]);
+        setUsersList(u);
+        setBooksList(b);
+        setApplications(apps);
+        setReports(reps);
+        setAnnouncements(annos);
+        setEvents(evts);
+      } else {
+        // Local admin preview mode: only fetch publicly readable collections so Firestore rules never throw permission-denied
+        const [b, annos, evts] = await Promise.all([
+          fetchBooks(),
+          fetchAnnouncements(),
+          fetchPlatformEvents(),
+        ]);
+        setUsersList([]);
+        setBooksList(b);
+        setApplications([]);
+        setReports([]);
+        setAnnouncements(annos);
+        setEvents(evts);
+      }
     } catch (e) {
       console.error('Failed to load admin data:', e);
     } finally {
@@ -138,7 +154,7 @@ export const AdminPanelPage: React.FC = () => {
     if (isOwner || isAdmin) {
       loadAllAdminData();
     }
-  }, [isOwner, isAdmin]);
+  }, [isOwner, isAdmin, isCloudAuthenticated]);
 
   // Strict permission intercept
   if (!isOwner && !isAdmin) {
@@ -157,9 +173,15 @@ export const AdminPanelPage: React.FC = () => {
     );
   }
 
+  const requireCloudAdmin = (): boolean => {
+    if (isCloudAuthenticated) return true;
+    showToast('当前为本地掌印司只读预览模式；受保护的管理写入操作请使用管理员 Google 账号官方登录。', 'warning');
+    return false;
+  };
+
   // --- Handlers ---
   const handleApproveApplication = async (app: AuthorApplication) => {
-    if (!user) return;
+    if (!user || !requireCloudAdmin()) return;
     try {
       await reviewAuthorApplication(app.id, app.userId, 'approved', user.uid);
       showToast(`已批准「${app.penName}」的作者资质！用户已晋升为平台作者。`, 'success');
@@ -171,7 +193,7 @@ export const AdminPanelPage: React.FC = () => {
 
   const handleConfirmReject = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user || !rejectingApp) return;
+    if (!user || !rejectingApp || !requireCloudAdmin()) return;
     try {
       await reviewAuthorApplication(rejectingApp.id, rejectingApp.userId, 'rejected', user.uid);
       showToast(`已驳回「${rejectingApp.penName}」的申请。驳回理由已送达。`, 'info');
@@ -184,6 +206,7 @@ export const AdminPanelPage: React.FC = () => {
   };
 
   const handleToggleUserRole = async (u: UserProfile) => {
+    if (!requireCloudAdmin()) return;
     const nextRole = u.role === 'author' ? 'reader' : 'author';
     try {
       await updateUserRole(u.uid, nextRole);
@@ -196,7 +219,7 @@ export const AdminPanelPage: React.FC = () => {
 
   const handleConfirmDiamondAdjust = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!adjustingUser) return;
+    if (!adjustingUser || !requireCloudAdmin()) return;
     try {
       await updateUserDiamonds(adjustingUser.uid, diamondDelta, diamondReason);
       showToast(`已为「${adjustingUser.displayName}」调整 ${diamondDelta} 灵石！`, 'success');
@@ -208,6 +231,7 @@ export const AdminPanelPage: React.FC = () => {
   };
 
   const handleDeleteBook = (book: Book) => {
+    if (!requireCloudAdmin()) return;
     showConfirm({
       title: '确定下架典籍？',
       message: `确定要下架并删除《${book.title}》及其所有章节吗？此操作无法撤销。`,
@@ -226,6 +250,7 @@ export const AdminPanelPage: React.FC = () => {
   };
 
   const handleResolveReport = async (reportId: string, status: 'resolved' | 'dismissed') => {
+    if (!requireCloudAdmin()) return;
     try {
       await resolveReport(reportId, status);
       showToast(`举报已处理完毕（状态：${status === 'resolved' ? '处理妥当' : '驳回忽略'}）`, 'success');
@@ -242,12 +267,15 @@ export const AdminPanelPage: React.FC = () => {
     }
     setIsAiGeneratingAnno(true);
     try {
-      const res = await fetch('/api/ai/announcement', {
+      const res = await fetch(resolveApiUrl('/api/ai/announcement'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ focusPoints: aiFocusPoints }),
       });
-      if (!res.ok) throw new Error('AI 撰写服务暂未响应');
+      if (!res.ok) {
+        const message = await parseApiErrorMessage(res, 'AI 撰写服务暂未响应');
+        throw new Error(message);
+      }
       const data = await res.json();
       setNewAnnoTitle(data.title || '');
       setNewAnnoContent(data.content || '');
@@ -257,8 +285,8 @@ export const AdminPanelPage: React.FC = () => {
       showToast(`AI 掌印官已撰就全卷，并自动判定分类为【${
         data.category === 'notice' ? '要闻常设' : data.category === 'activity' ? '文墨活动' : data.category === 'update' ? '系统更新' : '修缮维护'
       }】！`, 'success');
-    } catch (err: any) {
-      showToast('AI 拟文失败：' + (err.message || '请稍后重试'), 'error');
+    } catch (err: unknown) {
+      showToast(formatApiNetworkError(err, 'AI 拟文失败'), 'error');
     } finally {
       setIsAiGeneratingAnno(false);
     }
@@ -266,6 +294,10 @@ export const AdminPanelPage: React.FC = () => {
 
   const handleCreateAnnouncement = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isCloudAuthenticated) {
+      showToast('本地预览模式不可发布全站公告，请使用管理员 Google 账号官方登录后发布。', 'warning');
+      return;
+    }
     if (!newAnnoTitle.trim() || !newAnnoContent.trim()) return;
     try {
       await createAnnouncement({
@@ -289,6 +321,7 @@ export const AdminPanelPage: React.FC = () => {
   };
 
   const handleDeleteAnnouncement = async (id: string) => {
+    if (!requireCloudAdmin()) return;
     try {
       await deleteAnnouncement(id);
       showToast('公告已移除', 'info');
@@ -300,6 +333,7 @@ export const AdminPanelPage: React.FC = () => {
 
   const handleCreateEvent = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!requireCloudAdmin()) return;
     if (!newEventTitle.trim()) return;
     try {
       await createPlatformEvent({
@@ -321,6 +355,7 @@ export const AdminPanelPage: React.FC = () => {
   };
 
   const handleDeleteEvent = async (id: string) => {
+    if (!requireCloudAdmin()) return;
     try {
       await deletePlatformEvent(id);
       showToast('活动已删除', 'info');
@@ -380,6 +415,16 @@ export const AdminPanelPage: React.FC = () => {
           <span>刷新数据</span>
         </button>
       </div>
+
+      {!isCloudAuthenticated && (
+        <div className="p-4 rounded-xl border border-[#D4AF37]/50 bg-[#D4AF37]/10 text-xs text-[#7C5A14] dark:text-[#F1C40F] flex items-start space-x-2.5 leading-relaxed">
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+          <div>
+            <strong>当前处于本地只读界面预览模式（未持有真实 Firebase Auth 会话）：</strong>
+            依据 Firestore 安全规则，用户列表、作者入驻申请、举报卷宗及全站管理写入均需管理员使用 Google 官方账号（zhoyilee@gmail.com）登录后方可执行，当前仅展示公开书库、通告与活动数据。
+          </div>
+        </div>
+      )}
 
       {/* ======================================================== */}
       {/* 6 Comprehensive Navigation Tabs                          */}
